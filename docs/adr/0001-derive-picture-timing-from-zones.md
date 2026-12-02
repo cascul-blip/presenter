@@ -1,0 +1,9 @@
+# Derive picture timing from zones
+
+The soundtrack sets the video duration. Explicit picture starts and ends divide that duration into zones, and pictures with flexible durations share each zone equally. This lets the editor recalculate picture timing after a move while honoring the boundaries the user set. Multiple pictures on the timeline may reference the same image file.
+
+Dragging a picture with a fixed start moves it on the timeline and updates the editor and playback order together. When both times are fixed, the drag moves both boundaries by the same amount to preserve the picture's duration. Dragging among flexible pictures shows the insertion point against the pre-drag order and recalculates derived durations live. An empty zone shows black while the soundtrack continues.
+
+Fixed times are relative to the start of the video and stay in place when song seams move. Enabling a fixed start or fixed end on a flexible picture initializes it to the picture's current derived time so the timeline does not jump. Moving the fixed end of a picture with a flexible start past another picture's fixed start moves it after that picture in the editor; if the other picture has a flexible end, they split the zone equally, and if their fixed spans overlap, both times are preserved and flagged as a timing conflict.
+
+Pictures can be imported before the soundtrack. Scrubbing and timing controls require a soundtrack because it supplies the timeline duration. Removing songs preserves existing fixed times: removing the last song disables scrubbing and timing controls until audio returns, and shortening the soundtrack past a fixed time flags a timing conflict rather than discarding user-set times. Timing conflicts are highlighted visually in the editor (for example, in red) and block export; if picture timing is invalid, the soundtrack remains available for playback and scrubbing. Exporting requires at least one picture, a soundtrack, and no timing conflicts.
