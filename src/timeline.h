@@ -13,6 +13,10 @@ struct Song {
     QString path;
     QString name;
     Time durationUs = 0;
+
+    bool operator==(const Song &other) const {
+        return path == other.path && name == other.name && durationUs == other.durationUs;
+    }
 };
 
 struct Picture {

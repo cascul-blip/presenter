@@ -69,9 +69,11 @@ void Backend::closeProject() {
     ++m_projectSession;
     cancelSongImports();
     m_project = {};
+    resetHistory();
     updateTimeline();
     emit projectChanged();
     emit soundtrackChanged();
+    emit historyChanged();
 }
 
 void Backend::chooseProjectFolder(bool create) {
@@ -103,6 +105,7 @@ void Backend::loadProject(const QString &folder, bool create) {
     ++m_projectSession;
     cancelSongImports();
     m_project = std::move(project);
+    resetHistory();
     updateTimeline();
     const QStringList previous = m_recentProjects;
     m_recentProjects.removeAll(m_project.folder);
@@ -116,6 +119,7 @@ void Backend::loadProject(const QString &folder, bool create) {
     }
     emit projectChanged();
     emit soundtrackChanged();
+    emit historyChanged();
 }
 
 void Backend::setErrorMessage(const QString &message) {
@@ -251,14 +255,7 @@ void Backend::removeSong(int index) {
 void Backend::saveSoundtrack(QList<ProjectStore::Song> songs) {
     auto next = m_project;
     next.soundtrack = std::move(songs);
-    const QString error = ProjectStore::save(next);
-    if (!error.isEmpty()) {
-        setErrorMessage(error);
-        return;
-    }
-    m_project = std::move(next);
-    updateTimeline();
-    emit soundtrackChanged();
+    commitEdit(std::move(next));
 }
 
 void Backend::importPictures() {
@@ -493,17 +490,64 @@ void Backend::cancelPictureDrag() {
     emit pictureDragChanged();
 }
 
-bool Backend::savePictures(QList<ProjectStore::Picture> pictures) {
+void Backend::savePictures(QList<ProjectStore::Picture> pictures) {
     auto next = m_project;
     next.pictures = std::move(pictures);
+    commitEdit(std::move(next));
+}
+
+void Backend::resetHistory() {
+    m_history = {m_project};
+    m_historyIndex = 0;
+}
+
+void Backend::commitEdit(ProjectStore::Project next) {
+    if (next.pictures == m_project.pictures && next.soundtrack == m_project.soundtrack)
+        return;
+    if (!persistEdit(next))
+        return;
+
+    m_history.resize(m_historyIndex + 1);
+    m_history.append(next);
+    ++m_historyIndex;
+    publishEdit(std::move(next));
+}
+
+void Backend::undo() {
+    if (canUndo())
+        restoreEdit(m_historyIndex - 1);
+}
+
+void Backend::redo() {
+    if (canRedo())
+        restoreEdit(m_historyIndex + 1);
+}
+
+void Backend::restoreEdit(qsizetype index) {
+    setErrorMessage({});
+    auto next = m_history.at(index);
+    if (!persistEdit(next))
+        return;
+
+    m_historyIndex = index;
+    publishEdit(std::move(next));
+}
+
+bool Backend::persistEdit(const ProjectStore::Project &next) {
     const QString error = ProjectStore::save(next);
-    if (!error.isEmpty()) {
-        setErrorMessage(error);
-        return false;
-    }
+    if (error.isEmpty())
+        return true;
+    setErrorMessage(error);
+    return false;
+}
+
+void Backend::publishEdit(ProjectStore::Project next) {
+    const bool changedSoundtrack = m_project.soundtrack != next.soundtrack;
     m_project = std::move(next);
     updateTimeline();
-    return true;
+    if (changedSoundtrack)
+        emit soundtrackChanged();
+    emit historyChanged();
 }
 
 void Backend::updateTimeline() {

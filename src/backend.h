@@ -22,6 +22,8 @@ class Backend : public QObject {
     Q_PROPERTY(bool importingSongs READ importingSongs NOTIFY importingSongsChanged)
     Q_PROPERTY(QVariantList pictures READ pictures NOTIFY timelineChanged)
     Q_PROPERTY(QVariantList storyboard READ storyboard NOTIFY timelineChanged)
+    Q_PROPERTY(bool canUndo READ canUndo NOTIFY historyChanged)
+    Q_PROPERTY(bool canRedo READ canRedo NOTIFY historyChanged)
     Q_PROPERTY(bool exportReady READ exportReady NOTIFY timelineChanged)
     Q_PROPERTY(int pictureInsertionSlot READ pictureInsertionSlot NOTIFY pictureDragChanged)
     Q_PROPERTY(QVariantMap pictureDragPreview READ pictureDragPreview NOTIFY pictureDragChanged)
@@ -47,6 +49,8 @@ public:
     const Timeline::Derived &timeline() const { return m_timeline; }
     QVariantList pictures() const;
     QVariantList storyboard() const;
+    bool canUndo() const { return m_historyIndex > 0; }
+    bool canRedo() const { return m_historyIndex + 1 < m_history.size(); }
     bool exportReady() const;
     int pictureInsertionSlot() const { return m_pictureDrag ? m_pictureDrag->slot : -1; }
     QVariantMap pictureDragPreview() const { return m_pictureDrag ? m_pictureDrag->preview : QVariantMap{}; }
@@ -56,6 +60,8 @@ public:
     Q_INVOKABLE void openProject();
     Q_INVOKABLE void openRecentProject(const QString &folder);
     Q_INVOKABLE void closeProject();
+    Q_INVOKABLE void undo();
+    Q_INVOKABLE void redo();
     Q_INVOKABLE void importSongs();
     Q_INVOKABLE void importSongUrls(const QList<QUrl> &urls);
     Q_INVOKABLE void moveSong(int from, int to);
@@ -81,6 +87,7 @@ signals:
     void soundtrackChanged();
     void importingSongsChanged();
     void timelineChanged();
+    void historyChanged();
     void pictureDragChanged();
 
 private:
@@ -92,7 +99,12 @@ private:
     void addProbedSong(const QString &source, const MediaProcessRunner::ProbeResult &result);
     void saveSoundtrack(QList<ProjectStore::Song> songs);
     qsizetype pictureIndex(const QString &pictureId) const;
-    bool savePictures(QList<ProjectStore::Picture> pictures);
+    void savePictures(QList<ProjectStore::Picture> pictures);
+    void resetHistory();
+    void commitEdit(ProjectStore::Project next);
+    void restoreEdit(qsizetype index);
+    bool persistEdit(const ProjectStore::Project &next);
+    void publishEdit(ProjectStore::Project next);
     void updateTimeline();
     void updatePictureDrag(QList<ProjectStore::Picture> candidate, int slot);
     QVariantMap pictureCard(const ProjectStore::Picture &picture, qsizetype slot,
@@ -103,6 +115,8 @@ private:
     FilePicker &m_filePicker;
     QSettings &m_settings;
     ProjectStore::Project m_project;
+    QList<ProjectStore::Project> m_history;
+    qsizetype m_historyIndex = 0;
     Timeline::Derived m_timeline;
     struct PictureDrag {
         QString pictureId;

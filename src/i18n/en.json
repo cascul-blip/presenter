@@ -48,6 +48,7 @@
     "Projects you open will appear here.": "Projects you open will appear here.",
     "Quit": "Quit",
     "Recent Projects": "Recent Projects",
+    "Redo": "Redo",
     "Remove Picture": "Remove Picture",
     "Remove song": "Remove song",
     "Reuse Picture": "Reuse Picture",
@@ -66,6 +67,7 @@
     "This folder already has a Project. Choose Open Project to load it.": "This folder already has a Project. Choose Open Project to load it.",
     "Timing Conflict": "Timing Conflict",
     "Timing unavailable": "Timing unavailable",
+    "Undo": "Undo",
     "Unscheduled Pictures": "Unscheduled Pictures",
     "Zone %1 · %2 – %3": "Zone %1 · %2 – %3"
 }

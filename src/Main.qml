@@ -39,6 +39,16 @@ ApplicationWindow {
         onActivated: backend.closeProject()
     }
     Shortcut {
+        sequence: "Ctrl+Z"
+        enabled: backend.canUndo && !help.opened
+        onActivated: backend.undo()
+    }
+    Shortcut {
+        sequence: "Ctrl+Shift+Z"
+        enabled: backend.canRedo && !help.opened
+        onActivated: backend.redo()
+    }
+    Shortcut {
         sequence: "Ctrl+Q"
         onActivated: Qt.quit()
     }
@@ -106,6 +116,10 @@ ApplicationWindow {
             Label { text: "Ctrl+O" }
             Label { text: qsTr("Close Project") }
             Label { text: "Ctrl+W" }
+            Label { text: qsTr("Undo") }
+            Label { text: "Ctrl+Z" }
+            Label { text: qsTr("Redo") }
+            Label { text: "Ctrl+Shift+Z" }
             Label { text: qsTr("Quit") }
             Label { text: "Ctrl+Q" }
             Label { text: qsTr("Keyboard Shortcuts") }

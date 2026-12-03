@@ -29,6 +29,8 @@ RowLayout {
         }
     }
     TextField {
+        property bool editingDraft: false
+
         objectName: control.start ? "fixedStartTime" : "fixedEndTime"
         Layout.fillWidth: true
         Layout.minimumWidth: 58
@@ -40,7 +42,21 @@ RowLayout {
         selectByMouse: true
         inputMethodHints: Qt.ImhFormattedNumbersOnly
         validator: RegularExpressionValidator { regularExpression: /-?(?:[0-9]+(?:\.[0-9]{0,6})?|\.[0-9]{1,6})/ }
+        onTextEdited: editingDraft = true
+        Keys.onPressed: event => {
+            // TextField claims these shortcuts even after a value has been committed.
+            if (editingDraft || event.key !== Qt.Key_Z)
+                return
+            if (event.modifiers === Qt.ControlModifier) {
+                backend.undo()
+                event.accepted = true
+            } else if (event.modifiers === (Qt.ControlModifier | Qt.ShiftModifier)) {
+                backend.redo()
+                event.accepted = true
+            }
+        }
         onEditingFinished: {
+            editingDraft = false
             const microseconds = Math.round(Number(text) * 1000000)
             if (acceptableInput && Number.isSafeInteger(microseconds) && text !== control.displayTime)
                 backend.setFixedTime(control.pictureId, control.start, microseconds)

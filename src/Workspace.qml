@@ -53,6 +53,20 @@ Item {
                 font.pixelSize: 24
                 font.weight: Font.DemiBold
             }
+            Button {
+                objectName: "undoButton"
+                text: qsTr("Undo")
+                enabled: backend.canUndo
+                Material.roundedScale: theme.radius
+                onClicked: backend.undo()
+            }
+            Button {
+                objectName: "redoButton"
+                text: qsTr("Redo")
+                enabled: backend.canRedo
+                Material.roundedScale: theme.radius
+                onClicked: backend.redo()
+            }
         }
 
         RowLayout {
