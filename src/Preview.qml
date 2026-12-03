@@ -95,8 +95,9 @@ ColumnLayout {
         }
 
         Label {
-            text: qsTr("%1 / %2").arg(preview.formatTime(Math.floor(backend.previewPositionUs / 1000000) * 1000000))
-                                .arg(preview.formatTime(Math.floor(backend.soundtrackDurationUs / 1000000) * 1000000))
+            objectName: "previewTime"
+            text: qsTr("%1 / %2").arg(preview.formatTime(backend.previewPositionUs, true))
+                                .arg(preview.formatTime(backend.soundtrackDurationUs, true))
             color: preview.secondaryText
         }
     }

@@ -15,13 +15,16 @@ Item {
         function onProjectChanged() { page.selectedPictureId = "" }
     }
 
-    function formatTime(microseconds) {
-        if (microseconds < 0)
-            return "−" + formatTime(-microseconds)
-        const seconds = Math.floor(microseconds / 1000000)
-        const fraction = microseconds % 1000000
-        const timestamp = Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0")
-        return fraction === 0 ? timestamp : timestamp + "." + String(fraction).padStart(6, "0").replace(/0+$/, "")
+    function formatTime(microseconds, showTenths) {
+        const totalTenths = showTenths
+            ? Math.round(Math.abs(microseconds) / 100000)
+            : Math.round(Math.abs(microseconds) / 1000000) * 10
+        const sign = microseconds < 0 && totalTenths > 0 ? "−" : ""
+        const totalSeconds = Math.floor(totalTenths / 10)
+        const minutes = Math.floor(totalSeconds / 60)
+        const seconds = totalSeconds % 60
+        const base = sign + String(minutes).padStart(2, "0") + ":" + String(seconds).padStart(2, "0")
+        return showTenths ? base + "." + (totalTenths % 10) : base
     }
 
     DropArea {

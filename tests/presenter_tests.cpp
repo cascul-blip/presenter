@@ -123,6 +123,19 @@ QQuickItem *item(QQuickItem *from, const QString &name) {
     return nullptr;
 }
 
+void typeText(QQuickWindow *window, const QString &text) {
+    for (const QChar ch : text) {
+        const Qt::Key key = ch == ':' ? Qt::Key_Colon
+                          : ch == '.' ? Qt::Key_Period
+                          : ch == '-' ? Qt::Key_Minus
+                                      : Qt::Key(Qt::Key_0 + ch.digitValue());
+        QKeyEvent press(QEvent::KeyPress, key, Qt::NoModifier, QString(ch));
+        QKeyEvent release(QEvent::KeyRelease, key, Qt::NoModifier, QString(ch));
+        QCoreApplication::sendEvent(window, &press);
+        QCoreApplication::sendEvent(window, &release);
+    }
+}
+
 #ifdef Q_OS_LINUX
 // A hyprctl that answers with response.json beside it and counts its calls.
 QString fakeHyprctl(const QString &directory) {
@@ -1857,8 +1870,8 @@ private slots:
         QVERIFY(opening.save(secondPicture, "JPEG"));
         dropFiles({QUrl::fromLocalFile(secondPicture)});
         QTRY_VERIFY(item(workspace, "pictureCard1"));
-        QTRY_COMPARE(item(workspace, "pictureTime0")->property("text").toString(), QString("0:00 – 0:00.625"));
-        QTRY_COMPARE(item(workspace, "pictureTime1")->property("text").toString(), QString("0:00.625 – 0:01.25"));
+        QTRY_COMPARE(item(workspace, "pictureTime0")->property("text").toString(), QString("00:00 – 00:01"));
+        QTRY_COMPARE(item(workspace, "pictureTime1")->property("text").toString(), QString("00:01 – 00:01"));
 
         QPointer<QQuickItem> firstCard(item(workspace, "pictureCard0"));
         auto *dragHandle = item(workspace, "pictureDragHandle0");
@@ -1874,7 +1887,7 @@ private slots:
         QVERIFY(item(workspace, "pictureInsertion1")->isVisible());
         QCOMPARE(item(workspace, "pictureCard0"), firstCard.data());
         QCOMPARE(item(workspace, "pictureName0")->property("text").toString(), QString("Opening.PNG"));
-        QCOMPARE(item(workspace, "pictureTime0")->property("text").toString(), QString("0:00.625 – 0:01.25"));
+        QCOMPARE(item(workspace, "pictureTime0")->property("text").toString(), QString("00:01 – 00:01"));
         QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, destination);
         QTRY_COMPARE(item(workspace, "pictureName0")->property("text").toString(), QString("Ending.jpg"));
         QCOMPARE(backend.pictureInsertionSlot(), -1);
@@ -1887,20 +1900,20 @@ private slots:
         QTRY_VERIFY(!runner.probes.isEmpty());
         runner.completeProbe(2'500'000);
         QTRY_VERIFY(item(workspace, "songTitle1") && item(workspace, "songSeam0"));
-        QCOMPARE(item(workspace, "songSeam0")->property("text").toString(), QString("Song Seam · 0:01.25"));
+        QCOMPARE(item(workspace, "songSeam0")->property("text").toString(), QString("Song Seam · 00:01"));
 
         click("moveSongUp1");
         QTRY_COMPARE(item(workspace, "songTitle0")->property("text").toString(), QString("Second.m4a"));
-        QTRY_COMPARE(item(workspace, "songSeam0")->property("text").toString(), QString("Song Seam · 0:02.5"));
+        QTRY_COMPARE(item(workspace, "songSeam0")->property("text").toString(), QString("Song Seam · 00:03"));
         const QString copy = backend.soundtrack().first().toMap().value("path").toString();
         click("removeSong0");
         QTRY_VERIFY(!item(workspace, "songSeam0"));
         QCOMPARE(read(QDir(picker.folder).filePath(copy)), QByteArray("two"));
         QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
         QTRY_VERIFY(item(workspace, "songSeam0"));
-        QTRY_COMPARE(item(workspace, "songSeam0")->property("text").toString(), QString("Song Seam · 0:02.5"));
+        QTRY_COMPARE(item(workspace, "songSeam0")->property("text").toString(), QString("Song Seam · 00:03"));
         click("undoButton");
-        QTRY_COMPARE(item(workspace, "songSeam0")->property("text").toString(), QString("Song Seam · 0:01.25"));
+        QTRY_COMPARE(item(workspace, "songSeam0")->property("text").toString(), QString("Song Seam · 00:01"));
         click("redoButton");
         QTRY_COMPARE(item(workspace, "songTitle0")->property("text").toString(), QString("Second.m4a"));
         QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier | Qt::ShiftModifier);
@@ -1918,7 +1931,7 @@ private slots:
         QTRY_COMPARE(item(workspace, "inspectedPictureName")->property("text").toString(), QString("Ending.jpg"));
         QTRY_VERIFY(!item(workspace, "inspectedPictureImage")->property("source").toUrl().isEmpty());
         QTRY_VERIFY(!item(workspace, "fixedEndCheck")->property("checked").toBool());
-        QCOMPARE(item(workspace, "fixedEndTime")->property("text").toString(), QString("0.625"));
+        QCOMPARE(item(workspace, "fixedEndTime")->property("text").toString(), QString("00:00.6"));
         QVERIFY(!item(workspace, "fixedEndTime")->isEnabled());
         QVERIFY(!item(workspace, "snapFixedEnd")->isEnabled());
 
@@ -1928,7 +1941,7 @@ private slots:
         QCOMPARE(backend.project().pictures.at(0).fixedEndUs.value_or(-1), 625'000);
         click("fixedEndTime");
         QTest::keyClick(window, Qt::Key_A, Qt::ControlModifier);
-        QTest::keyClick(window, Qt::Key_2);
+        typeText(window, "00:02");
         QTest::keyClick(window, Qt::Key_Return);
         QTRY_COMPARE(backend.project().pictures.at(0).fixedEndUs.value_or(-1), 2'000'000);
         QTRY_VERIFY(item(workspace, "pictureCard0")->property("hasTimingConflict").toBool());
@@ -1975,7 +1988,7 @@ private slots:
         QVERIFY(!item(workspace, "fixedEndTime")->isEnabled());
         QVERIFY(!item(workspace, "snapFixedEnd")->isEnabled());
         QVERIFY(item(workspace, "fixedEndCheck")->property("checked").toBool());
-        QCOMPARE(item(workspace, "fixedEndTime")->property("text").toString(), QString("2.5"));
+        QCOMPARE(item(workspace, "fixedEndTime")->property("text").toString(), QString("00:02.5"));
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);
     }
@@ -2096,7 +2109,7 @@ private slots:
         backend.setFixedTime(p2Id, true, 0);
         backend.setFixedTime(p2Id, false, 10'000'000);
         QTRY_COMPARE(item(workspace, "pictureName0")->property("text").toString(), QString("P2.png"));
-        QTRY_COMPARE(item(workspace, "pictureTime0")->property("text").toString(), QString("0:00 – 0:10"));
+        QTRY_COMPARE(item(workspace, "pictureTime0")->property("text").toString(), QString("00:00 – 00:10"));
         QTRY_VERIFY(item(workspace, "storyboardZone2") && item(workspace, "songSeamDrop0"));
         QTRY_VERIFY(item(workspace, "storyboardZone1")->mapToScene(QPointF(0, 0)).y()
                     > item(workspace, "storyboardZone0")->mapToScene(QPointF(0, item(workspace, "storyboardZone0")->height())).y());
@@ -2141,7 +2154,7 @@ private slots:
         backend.toggleFixedTime(p3Id, true, false);
         QTRY_COMPARE(item(workspace, "pictureName0")->property("text").toString(), QString("P3.png"));
         QTRY_COMPARE(item(workspace, "pictureName1")->property("text").toString(), QString("P2.png"));
-        QTRY_COMPARE(item(workspace, "pictureTime1")->property("text").toString(), QString("1:00 – 1:10"));
+        QTRY_COMPARE(item(workspace, "pictureTime1")->property("text").toString(), QString("01:00 – 01:10"));
         QTRY_VERIFY(item(workspace, "pictureCard1")->mapToScene(QPointF(0, 0)).y()
                     > item(workspace, "pictureCard0")->mapToScene(QPointF(0, item(workspace, "pictureCard0")->height())).y());
         auto *p2Card = item(workspace, "pictureCard1");
@@ -2163,7 +2176,7 @@ private slots:
         // Also test transfer onto Fixed Start target without Fixed End (P1 at slot 2, Fixed Start = 80s).
         backend.toggleFixedTime(p2Id, false, false);
         QTRY_COMPARE(item(workspace, "pictureName2")->property("text").toString(), QString("P1.png"));
-        QTRY_COMPARE(item(workspace, "pictureTime2")->property("text").toString(), QString("1:20 – 2:00"));
+        QTRY_COMPARE(item(workspace, "pictureTime2")->property("text").toString(), QString("01:20 – 02:00"));
         QTRY_VERIFY(item(workspace, "pictureCard2")->mapToScene(QPointF(0, 0)).y()
                     > item(workspace, "pictureCard1")->mapToScene(QPointF(0, item(workspace, "pictureCard1")->height())).y());
         auto *p1Card = item(workspace, "pictureCard2");
@@ -2188,7 +2201,7 @@ private slots:
         };
         backend.toggleFixedTime(p3Id, true, false);
         backend.setFixedTime(p3Id, false, 40'000'000); // P3 is FixedEnd-only (0..40s), Empty Zone 1 is 40s..80s.
-        QTRY_COMPARE(item(workspace, "pictureTime0")->property("text").toString(), QString("0:00 – 0:40"));
+        QTRY_COMPARE(item(workspace, "pictureTime0")->property("text").toString(), QString("00:00 – 00:40"));
         QTRY_VERIFY(item(workspace, "songSeamDrop0") && item(workspace, "songSeamDrop0")->height() > 0);
         QTRY_VERIFY(item(workspace, "songSeamDrop0")->mapToScene(QPointF(0, 0)).y()
                     > item(workspace, "pictureCard0")->mapToScene(QPointF(0, item(workspace, "pictureCard0")->height())).y());
@@ -2239,7 +2252,7 @@ private slots:
         backend.removePicture(p1Id);
         backend.setFixedTime(p2Id, true, 50'000'000);
         QTRY_COMPARE(item(workspace, "pictureName0")->property("text").toString(), QString("P3.png"));
-        QTRY_COMPARE(item(workspace, "pictureTime1")->property("text").toString(), QString("0:50 – 2:00"));
+        QTRY_COMPARE(item(workspace, "pictureTime1")->property("text").toString(), QString("00:50 – 02:00"));
         QTRY_VERIFY(item(workspace, "pictureCard1")->mapToScene(QPointF(0, 0)).y()
                     > item(workspace, "pictureCard0")->mapToScene(QPointF(0, item(workspace, "pictureCard0")->height())).y());
         QTRY_VERIFY(item(workspace, "songSeamDrop0") && item(workspace, "songSeamDrop0")->height() > 0);
@@ -2280,6 +2293,147 @@ private slots:
         QTRY_COMPARE(backend.draggedPictureId(), QString());
         QCOMPARE(backend.project().pictures.at(1).id, p2Id);
         QCOMPARE(backend.project().pictures.at(1).fixedStartUs.value_or(-1), 60'000'000);
+
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+        QCoreApplication::removeTranslator(&translator);
+    }
+
+    void fixedTimesAndPreviewFormatAsMinutesAndSeconds() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QVERIFY(QDir().mkdir(dir.filePath("media")));
+
+        QImage image(16, 9, QImage::Format_RGB32);
+        image.fill(Qt::blue);
+        QVERIFY(image.save(dir.filePath("media/One.png"), "PNG"));
+        QVERIFY(write(dir.filePath("media/Song.wav"), "song"));
+        QVERIFY(write(dir.filePath("presenter.json"), R"({
+            "version": 1,
+            "soundtrack": [{"path": "media/Song.wav", "name": "Song.wav", "durationUs": 1250000}],
+            "pictures": [{"id": "one", "path": "media/One.png", "name": "One.png", "fixedEndUs": 625000}]
+        })"));
+
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        QSettings settings(dir.filePath("settings.ini"), QSettings::IniFormat);
+        FakeFilePicker picker;
+        FakeMediaProcessRunner runner;
+        Backend backend(picker, settings, runner);
+
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+
+        backend.openRecentProject(dir.path());
+        auto *workspace = item(window->contentItem(), "workspace");
+        QVERIFY(workspace);
+        QTRY_VERIFY(workspace->isVisible());
+
+        auto format = [&](qint64 us, QVariant showTenths = QVariant()) {
+            QVariant result;
+            const bool ok = QMetaObject::invokeMethod(workspace, "formatTime", Q_RETURN_ARG(QVariant, result),
+                                                      Q_ARG(QVariant, QVariant::fromValue(us)),
+                                                      Q_ARG(QVariant, showTenths));
+            Q_ASSERT(ok);
+            return result.toString();
+        };
+
+        QCOMPARE(format(0), QString("00:00"));
+        QCOMPARE(format(500'000), QString("00:01"));
+        QCOMPARE(format(59'600'000), QString("01:00"));
+        QCOMPARE(format(3'900'000'000), QString("65:00"));
+        QCOMPARE(format(-5'000'000), QString("−00:05"));
+        QCOMPARE(format(-200'000), QString("00:00"));
+
+        QCOMPARE(format(0, true), QString("00:00.0"));
+        QCOMPARE(format(625'000, true), QString("00:00.6"));
+        QCOMPARE(format(1'250'000, true), QString("00:01.3"));
+        QCOMPARE(format(59'960'000, true), QString("01:00.0"));
+        QCOMPARE(format(3'900'000'000, true), QString("65:00.0"));
+        QCOMPARE(format(-1'500'000, true), QString("−00:01.5"));
+        QCOMPARE(format(-40'000, true), QString("00:00.0"));
+
+        auto *previewTime = item(workspace, "previewTime");
+        QVERIFY(previewTime);
+        QCOMPARE(previewTime->property("text").toString(), QString("00:00.0 / 00:01.3"));
+        backend.seekPreview(625'000);
+        QTRY_COMPARE(previewTime->property("text").toString(), QString("00:00.6 / 00:01.3"));
+
+        auto click = [&](const QString &name) {
+            QSignalSpy frames(window, &QQuickWindow::frameSwapped);
+            window->update();
+            QTRY_VERIFY(!frames.isEmpty());
+            auto *target = item(workspace, name);
+            QVERIFY(target && target->isVisible());
+            for (auto *ancestor = target->parentItem(); ancestor; ancestor = ancestor->parentItem()) {
+                const QVariant contentY = ancestor->property("contentY");
+                if (!contentY.isValid())
+                    continue;
+                const qreal controlY = target->mapToItem(ancestor, {0, target->height() / 2}).y();
+                const qreal extent = ancestor->property("contentHeight").toReal();
+                ancestor->setProperty("contentY", qBound(0.0, contentY.toReal() + controlY - ancestor->height() / 2,
+                                                         qMax(0.0, extent - ancestor->height())));
+            }
+            const QPoint center = target->mapToScene(QPointF(target->width() / 2, target->height() / 2)).toPoint();
+            QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, center);
+        };
+
+        click("pictureDragHandle0");
+        QTRY_VERIFY(item(workspace, "fixedEndTime"));
+        auto *fixedEndTime = item(workspace, "fixedEndTime");
+        QCOMPARE(fixedEndTime->property("text").toString(), QString("00:00.6"));
+
+        // Focusing and committing without editing preserves exact sub-tenth microseconds.
+        click("fixedEndTime");
+        QTest::keyClick(window, Qt::Key_Return);
+        QCOMPARE(backend.project().pictures.at(0).fixedEndUs.value_or(-1), 625'000);
+
+        auto enterFixedEnd = [&](const QString &input) {
+            click("fixedEndTime");
+            QTest::keyClick(window, Qt::Key_A, Qt::ControlModifier);
+            typeText(window, input);
+            QTest::keyClick(window, Qt::Key_Return);
+        };
+
+        enterFixedEnd("00:02");
+        QTRY_COMPARE(backend.project().pictures.at(0).fixedEndUs.value_or(-1), 2'000'000);
+        QTRY_COMPARE(fixedEndTime->property("text").toString(), QString("00:02.0"));
+
+        enterFixedEnd("00:02.5");
+        QTRY_COMPARE(backend.project().pictures.at(0).fixedEndUs.value_or(-1), 2'500'000);
+        QTRY_COMPARE(fixedEndTime->property("text").toString(), QString("00:02.5"));
+
+        enterFixedEnd("65:01.4");
+        QTRY_COMPARE(backend.project().pictures.at(0).fixedEndUs.value_or(-1), 3'901'400'000);
+        QTRY_COMPARE(fixedEndTime->property("text").toString(), QString("65:01.4"));
+
+        enterFixedEnd("-00:01.5");
+        QTRY_COMPARE(backend.project().pictures.at(0).fixedEndUs.value_or(-1), -1'500'000);
+        QTRY_COMPARE(fixedEndTime->property("text").toString(), QString("−00:01.5"));
+
+        enterFixedEnd("00:02.");
+        QCOMPARE(backend.project().pictures.at(0).fixedEndUs.value_or(-1), -1'500'000);
+        QTest::keyClick(window, Qt::Key_Tab);
+        QTRY_COMPARE(fixedEndTime->property("text").toString(), QString("−00:01.5"));
+
+        enterFixedEnd("00:60");
+        QCOMPARE(backend.project().pictures.at(0).fixedEndUs.value_or(-1), -1'500'000);
+        QTest::keyClick(window, Qt::Key_Tab);
+        QTRY_COMPARE(fixedEndTime->property("text").toString(), QString("−00:01.5"));
 
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);
