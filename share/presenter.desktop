@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Presenter
+Comment=Create presentation videos from pictures and music
+Comment[ar]=أنشئ فيديوهات عروض تقديمية من الصور والموسيقى
+Comment[da]=Lav præsentationsvideoer med billeder og musik
+Exec=presenter %f
+Icon=presenter
+Terminal=false
+Categories=AudioVideo;Video;
+StartupWMClass=presenter
