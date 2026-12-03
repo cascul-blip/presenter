@@ -70,7 +70,7 @@ Rectangle {
                     id: range
                     objectName: "pictureTime" + card.picture.slot
                     Layout.fillWidth: true
-                    text: card.interval.timed || card.interval.hasFixedStart || card.interval.hasFixedEnd
+                    text: card.interval.timed || card.hasFixedTime
                         ? qsTr("%1 – %2")
                             .arg(card.interval.timed || card.interval.hasFixedStart ? card.formatTime(card.interval.startUs) : "—")
                             .arg(card.interval.timed || card.interval.hasFixedEnd ? card.formatTime(card.interval.endUs) : "—")
