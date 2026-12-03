@@ -191,4 +191,28 @@ QList<Picture> previewFixedStartMove(const QList<Picture> &base, const QString &
     return candidate;
 }
 
+const Interval *pictureAt(const Derived &timeline, Time positionUs) {
+    const auto zone = std::upper_bound(timeline.zones.cbegin(), timeline.zones.cend(), positionUs,
+        [](Time position, const Zone &entry) { return position < entry.endUs; });
+    if (zone == timeline.zones.cend() || positionUs < zone->startUs)
+        return nullptr;
+    const auto picture = std::upper_bound(zone->pictures.cbegin(), zone->pictures.cend(), positionUs,
+        [](Time position, const Interval &entry) { return position < entry.endUs; });
+    return picture == zone->pictures.cend() ? nullptr : &*picture;
+}
+
+std::optional<SongPosition> songAt(const QList<Song> &songs, Time positionUs) {
+    if (positionUs < 0)
+        return std::nullopt;
+    for (qsizetype index = 0; index < songs.size(); ++index) {
+        const auto duration = songs.at(index).durationUs;
+        if (duration <= 0)
+            continue;
+        if (positionUs < duration)
+            return SongPosition{index, positionUs};
+        positionUs -= duration;
+    }
+    return std::nullopt;
+}
+
 }

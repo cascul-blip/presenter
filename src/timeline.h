@@ -61,4 +61,13 @@ QList<Picture> previewMove(const QList<Picture> &base, const QString &pictureId,
 QList<Picture> editFixedTime(const QList<Picture> &base, qsizetype index, Boundary boundary, Time time);
 QList<Picture> previewFixedStartMove(const QList<Picture> &base, const QString &pictureId, qsizetype slot,
                                     Time time, const QList<Time> &seams, Time snapTolerance);
+
+// Visual intervals are half-open. An empty or invalid Zone has no Picture.
+const Interval *pictureAt(const Derived &timeline, Time positionUs);
+
+struct SongPosition {
+    qsizetype index;
+    Time offsetUs;
+};
+std::optional<SongPosition> songAt(const QList<Song> &songs, Time positionUs);
 }

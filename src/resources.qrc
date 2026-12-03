@@ -3,6 +3,7 @@
         <file alias="Main.qml">Main.qml</file>
         <file alias="StartView.qml">StartView.qml</file>
         <file alias="Workspace.qml">Workspace.qml</file>
+        <file alias="Preview.qml">Preview.qml</file>
         <file alias="Storyboard.qml">Storyboard.qml</file>
         <file alias="PictureCard.qml">PictureCard.qml</file>
         <file alias="PictureInspector.qml">PictureInspector.qml</file>

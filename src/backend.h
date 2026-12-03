@@ -6,6 +6,7 @@
 
 #include "filepicker.h"
 #include "mediaprocessrunner.h"
+#include "previewplayback.h"
 #include "projectstore.h"
 
 class QSettings;
@@ -28,6 +29,9 @@ class Backend : public QObject {
     Q_PROPERTY(int pictureInsertionSlot READ pictureInsertionSlot NOTIFY pictureDragChanged)
     Q_PROPERTY(QVariantMap pictureDragPreview READ pictureDragPreview NOTIFY pictureDragChanged)
     Q_PROPERTY(QString draggedPictureId READ draggedPictureId NOTIFY pictureDragChanged)
+    Q_PROPERTY(qint64 previewPositionUs READ previewPositionUs NOTIFY previewPositionChanged)
+    Q_PROPERTY(QUrl previewPictureUrl READ previewPictureUrl NOTIFY previewPictureChanged)
+    Q_PROPERTY(bool previewPlaying READ previewPlaying NOTIFY previewPlayingChanged)
 
 public:
     explicit Backend(FilePicker &filePicker, QSettings &settings, QObject *parent = nullptr);
@@ -56,6 +60,12 @@ public:
     QVariantMap pictureDragPreview() const { return m_pictureDrag ? m_pictureDrag->preview : QVariantMap{}; }
     QString draggedPictureId() const { return m_pictureDrag ? m_pictureDrag->pictureId : QString{}; }
 
+    qint64 previewPositionUs() const { return m_preview.positionUs(); }
+    QUrl previewPictureUrl() const;
+    bool previewPlaying() const { return m_preview.playing(); }
+
+    Q_INVOKABLE void seekPreview(qint64 positionUs) { m_preview.seek(positionUs); }
+    Q_INVOKABLE void togglePreviewPlayback();
     Q_INVOKABLE void newProject();
     Q_INVOKABLE void openProject();
     Q_INVOKABLE void openRecentProject(const QString &folder);
@@ -89,6 +99,9 @@ signals:
     void timelineChanged();
     void historyChanged();
     void pictureDragChanged();
+    void previewPositionChanged();
+    void previewPictureChanged();
+    void previewPlayingChanged();
 
 private:
     void chooseProjectFolder(bool create);
@@ -118,6 +131,7 @@ private:
     QList<ProjectStore::Project> m_history;
     qsizetype m_historyIndex = 0;
     Timeline::Derived m_timeline;
+    PreviewPlayback m_preview;
     struct PictureDrag {
         QString pictureId;
         QList<ProjectStore::Picture> base;

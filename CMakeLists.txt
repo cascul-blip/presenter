@@ -9,7 +9,7 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE Release)
 endif()
 
-find_package(Qt6 REQUIRED COMPONENTS Core Gui Network Qml Quick QuickControls2)
+find_package(Qt6 REQUIRED COMPONENTS Core Gui Network Qml Quick QuickControls2 Multimedia)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   find_package(Qt6 REQUIRED COMPONENTS DBus)
   set(picker_sources src/portalfilepicker.cpp src/portalfilepicker.h)
@@ -24,6 +24,7 @@ add_library(presenter_core STATIC
   src/backend.cpp src/backend.h
   src/projectstore.cpp src/projectstore.h
   src/timeline.cpp src/timeline.h
+  src/previewplayback.cpp src/previewplayback.h
   src/filepicker.h
   src/mediaprocessrunner.cpp src/mediaprocessrunner.h
   src/theme.cpp src/theme.h
@@ -31,7 +32,7 @@ add_library(presenter_core STATIC
   ${picker_sources})
 target_include_directories(presenter_core PUBLIC src)
 target_link_libraries(presenter_core PUBLIC
-  Qt6::Core Qt6::Gui Qt6::Network Qt6::Qml Qt6::Quick Qt6::QuickControls2 ${picker_libraries})
+  Qt6::Core Qt6::Gui Qt6::Network Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::Multimedia ${picker_libraries})
 if(MSVC)
   target_compile_options(presenter_core PUBLIC /W4 /utf-8)
 else()
