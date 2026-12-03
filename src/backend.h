@@ -6,6 +6,7 @@
 
 #include "filepicker.h"
 #include "mediaprocessrunner.h"
+#include "previewplayback.h"
 #include "projectstore.h"
 
 class QSettings;
@@ -22,6 +23,8 @@ class Backend : public QObject {
     Q_PROPERTY(bool importingSongs READ importingSongs NOTIFY importingSongsChanged)
     Q_PROPERTY(QVariantList pictures READ pictures NOTIFY timelineChanged)
     Q_PROPERTY(QVariantList storyboard READ storyboard NOTIFY timelineChanged)
+    Q_PROPERTY(bool canUndo READ canUndo NOTIFY historyChanged)
+    Q_PROPERTY(bool canRedo READ canRedo NOTIFY historyChanged)
     Q_PROPERTY(bool exportReady READ exportReady NOTIFY timelineChanged)
     Q_PROPERTY(bool choosingExportDestination READ choosingExportDestination NOTIFY exportChanged)
     Q_PROPERTY(bool exportInProgress READ exportInProgress NOTIFY exportChanged)
@@ -32,6 +35,9 @@ class Backend : public QObject {
     Q_PROPERTY(int pictureInsertionSlot READ pictureInsertionSlot NOTIFY pictureDragChanged)
     Q_PROPERTY(QVariantMap pictureDragPreview READ pictureDragPreview NOTIFY pictureDragChanged)
     Q_PROPERTY(QString draggedPictureId READ draggedPictureId NOTIFY pictureDragChanged)
+    Q_PROPERTY(qint64 previewPositionUs READ previewPositionUs NOTIFY previewPositionChanged)
+    Q_PROPERTY(QUrl previewPictureUrl READ previewPictureUrl NOTIFY previewPictureChanged)
+    Q_PROPERTY(bool previewPlaying READ previewPlaying NOTIFY previewPlayingChanged)
 
 public:
     explicit Backend(FilePicker &filePicker, QSettings &settings, QObject *parent = nullptr);
@@ -53,6 +59,8 @@ public:
     const Timeline::Derived &timeline() const { return m_timeline; }
     QVariantList pictures() const;
     QVariantList storyboard() const;
+    bool canUndo() const { return m_historyIndex > 0; }
+    bool canRedo() const { return m_historyIndex + 1 < m_history.size(); }
     bool exportReady() const;
     bool choosingExportDestination() const { return m_choosingExportDestination; }
     bool exportInProgress() const { return m_exportInProgress; }
@@ -64,6 +72,13 @@ public:
     QVariantMap pictureDragPreview() const { return m_pictureDrag ? m_pictureDrag->preview : QVariantMap{}; }
     QString draggedPictureId() const { return m_pictureDrag ? m_pictureDrag->pictureId : QString{}; }
 
+    qint64 previewPositionUs() const { return m_preview.positionUs(); }
+    QUrl previewPictureUrl() const;
+    bool previewPlaying() const { return m_preview.playing(); }
+
+    Q_INVOKABLE void seekPreview(qint64 positionUs) { m_preview.seek(positionUs); }
+    Q_INVOKABLE void togglePreviewPlayback();
+
     Q_INVOKABLE void startExport();
     Q_INVOKABLE void cancelExport();
     Q_INVOKABLE void dismissExportMessage();
@@ -72,6 +87,8 @@ public:
     Q_INVOKABLE void openProject();
     Q_INVOKABLE void openRecentProject(const QString &folder);
     Q_INVOKABLE void closeProject();
+    Q_INVOKABLE void undo();
+    Q_INVOKABLE void redo();
     Q_INVOKABLE void importSongs();
     Q_INVOKABLE void importSongUrls(const QList<QUrl> &urls);
     Q_INVOKABLE void moveSong(int from, int to);
@@ -97,7 +114,11 @@ signals:
     void soundtrackChanged();
     void importingSongsChanged();
     void timelineChanged();
+    void historyChanged();
     void pictureDragChanged();
+    void previewPositionChanged();
+    void previewPictureChanged();
+    void previewPlayingChanged();
     void exportChanged();
 
 private:
@@ -110,7 +131,12 @@ private:
     void addProbedSong(const QString &source, const MediaProcessRunner::ProbeResult &result);
     void saveSoundtrack(QList<ProjectStore::Song> songs);
     qsizetype pictureIndex(const QString &pictureId) const;
-    bool savePictures(QList<ProjectStore::Picture> pictures);
+    void savePictures(QList<ProjectStore::Picture> pictures);
+    void resetHistory();
+    void commitEdit(ProjectStore::Project next);
+    void restoreEdit(qsizetype index);
+    bool persistEdit(const ProjectStore::Project &next);
+    void publishEdit(ProjectStore::Project next);
     void updateTimeline();
     void updatePictureDrag(QList<ProjectStore::Picture> candidate, int slot);
     QVariantMap pictureCard(const ProjectStore::Picture &picture, qsizetype slot,
@@ -121,7 +147,10 @@ private:
     FilePicker &m_filePicker;
     QSettings &m_settings;
     ProjectStore::Project m_project;
+    QList<ProjectStore::Project> m_history;
+    qsizetype m_historyIndex = 0;
     Timeline::Derived m_timeline;
+    PreviewPlayback m_preview;
     struct PictureDrag {
         QString pictureId;
         QList<ProjectStore::Picture> base;

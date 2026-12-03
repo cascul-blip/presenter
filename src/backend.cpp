@@ -32,7 +32,14 @@ bool supportedSong(const QString &path) {
 
 Backend::Backend(FilePicker &filePicker, QSettings &settings, QObject *parent)
     : QObject(parent), m_filePicker(filePicker), m_settings(settings),
-      m_recentProjects(settings.value(recentProjectsKey).toStringList()) {}
+      m_recentProjects(settings.value(recentProjectsKey).toStringList()) {
+    connect(&m_preview, &PreviewPlayback::positionChanged, this, [this] {
+        emit previewPositionChanged();
+        emit previewPictureChanged();
+    });
+    connect(&m_preview, &PreviewPlayback::playingChanged, this, &Backend::previewPlayingChanged);
+    connect(&m_preview, &PreviewPlayback::playbackError, this, &Backend::setErrorMessage);
+}
 
 Backend::Backend(FilePicker &filePicker, QSettings &settings, MediaProcessRunner &mediaRunner, QObject *parent)
     : Backend(filePicker, settings, parent) {
@@ -69,9 +76,11 @@ void Backend::closeProject() {
     ++m_projectSession;
     cancelSongImports();
     m_project = {};
+    resetHistory();
     updateTimeline();
     emit projectChanged();
     emit soundtrackChanged();
+    emit historyChanged();
 }
 
 void Backend::chooseProjectFolder(bool create) {
@@ -103,6 +112,7 @@ void Backend::loadProject(const QString &folder, bool create) {
     ++m_projectSession;
     cancelSongImports();
     m_project = std::move(project);
+    resetHistory();
     updateTimeline();
     const QStringList previous = m_recentProjects;
     m_recentProjects.removeAll(m_project.folder);
@@ -116,6 +126,7 @@ void Backend::loadProject(const QString &folder, bool create) {
     }
     emit projectChanged();
     emit soundtrackChanged();
+    emit historyChanged();
 }
 
 void Backend::setErrorMessage(const QString &message) {
@@ -251,14 +262,7 @@ void Backend::removeSong(int index) {
 void Backend::saveSoundtrack(QList<ProjectStore::Song> songs) {
     auto next = m_project;
     next.soundtrack = std::move(songs);
-    const QString error = ProjectStore::save(next);
-    if (!error.isEmpty()) {
-        setErrorMessage(error);
-        return;
-    }
-    m_project = std::move(next);
-    updateTimeline();
-    emit soundtrackChanged();
+    commitEdit(std::move(next));
 }
 
 void Backend::importPictures() {
@@ -493,23 +497,90 @@ void Backend::cancelPictureDrag() {
     emit pictureDragChanged();
 }
 
-bool Backend::savePictures(QList<ProjectStore::Picture> pictures) {
+void Backend::savePictures(QList<ProjectStore::Picture> pictures) {
     auto next = m_project;
     next.pictures = std::move(pictures);
+    commitEdit(std::move(next));
+}
+
+void Backend::resetHistory() {
+    m_history = {m_project};
+    m_historyIndex = 0;
+}
+
+void Backend::commitEdit(ProjectStore::Project next) {
+    if (next.pictures == m_project.pictures && next.soundtrack == m_project.soundtrack)
+        return;
+    if (!persistEdit(next))
+        return;
+
+    m_history.resize(m_historyIndex + 1);
+    m_history.append(next);
+    ++m_historyIndex;
+    publishEdit(std::move(next));
+}
+
+void Backend::undo() {
+    if (canUndo())
+        restoreEdit(m_historyIndex - 1);
+}
+
+void Backend::redo() {
+    if (canRedo())
+        restoreEdit(m_historyIndex + 1);
+}
+
+void Backend::restoreEdit(qsizetype index) {
+    setErrorMessage({});
+    auto next = m_history.at(index);
+    if (!persistEdit(next))
+        return;
+
+    m_historyIndex = index;
+    publishEdit(std::move(next));
+}
+
+bool Backend::persistEdit(const ProjectStore::Project &next) {
     const QString error = ProjectStore::save(next);
-    if (!error.isEmpty()) {
-        setErrorMessage(error);
-        return false;
-    }
+    if (error.isEmpty())
+        return true;
+    setErrorMessage(error);
+    return false;
+}
+
+void Backend::publishEdit(ProjectStore::Project next) {
+    const bool changedSoundtrack = m_project.soundtrack != next.soundtrack;
     m_project = std::move(next);
     updateTimeline();
-    return true;
+    if (changedSoundtrack)
+        emit soundtrackChanged();
+    emit historyChanged();
+}
+
+void Backend::togglePreviewPlayback() {
+    if (soundtrackDurationUs() == 0)
+        return;
+    if (!previewPlaying())
+        setErrorMessage({});
+    m_preview.togglePlaying();
+}
+
+QUrl Backend::previewPictureUrl() const {
+    // The last playable instant holds the final Picture or black at the end.
+    const auto position = std::min(previewPositionUs(), m_timeline.durationUs - 1);
+    const auto *interval = Timeline::pictureAt(m_timeline, position);
+    if (!interval)
+        return {};
+    const qsizetype index = pictureIndex(interval->pictureId);
+    return index < 0 ? QUrl{} : QUrl::fromLocalFile(QDir(projectFolder()).filePath(m_project.pictures.at(index).path));
 }
 
 void Backend::updateTimeline() {
     m_timeline = Timeline::deriveTimeline(m_project.soundtrack, m_project.pictures);
+    m_preview.setSoundtrack(m_project.folder, m_project.soundtrack, m_timeline.durationUs, m_projectSession);
     cancelPictureDrag();
     emit timelineChanged();
+    emit previewPictureChanged();
 }
 
 QVariantMap Backend::pictureCard(const ProjectStore::Picture &picture, qsizetype slot,

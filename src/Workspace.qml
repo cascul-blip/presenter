@@ -54,6 +54,20 @@ Item {
                 font.weight: Font.DemiBold
             }
             Button {
+                objectName: "undoButton"
+                text: qsTr("Undo")
+                enabled: backend.canUndo
+                Material.roundedScale: theme.radius
+                onClicked: backend.undo()
+            }
+            Button {
+                objectName: "redoButton"
+                text: qsTr("Redo")
+                enabled: backend.canRedo
+                Material.roundedScale: theme.radius
+                onClicked: backend.redo()
+            }
+            Button {
                 objectName: "exportButton"
                 text: qsTr("Export")
                 enabled: backend.exportReady && !backend.choosingExportDestination && !backend.exportInProgress
@@ -80,21 +94,17 @@ Item {
             }
 
             ColumnLayout {
+                id: dock
                 Layout.minimumWidth: 310
                 Layout.maximumWidth: 310
                 Layout.fillHeight: true
                 spacing: 16
 
-                Label {
-                    text: qsTr("Preview")
-                    font.pixelSize: 16
-                    font.weight: Font.DemiBold
-                }
-                Rectangle {
+                Preview {
                     Layout.fillWidth: true
-                    Layout.preferredHeight: width * 9 / 16
-                    color: "black"
-                    radius: theme.radius
+                    dockHeight: dock.height
+                    secondaryText: page.secondaryText
+                    formatTime: page.formatTime
                 }
                 PictureInspector {
                     Layout.fillWidth: true

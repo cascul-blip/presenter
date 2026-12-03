@@ -1,0 +1,142 @@
+#include "previewplayback.h"
+
+#include <QAudioOutput>
+#include <QDir>
+#include <QMediaPlayer>
+
+#include <algorithm>
+#include <utility>
+
+void PreviewPlayback::setSoundtrack(const QString &folder, const QList<Timeline::Song> &songs,
+                                    Timeline::Time durationUs, quint64 projectSession) {
+    const bool projectChanged = projectSession != m_projectSession;
+    if (!projectChanged && durationUs == m_durationUs && std::equal(m_songs.cbegin(), m_songs.cend(),
+            songs.cbegin(), songs.cend(), [](const auto &left, const auto &right) {
+                return left.path == right.path && left.durationUs == right.durationUs;
+            }))
+        return;
+
+    m_projectSession = projectSession;
+    m_folder = folder;
+    m_songs = songs;
+    m_durationUs = durationUs;
+    if (projectChanged || durationUs == 0) {
+        setPlaying(false);
+        unloadSong();
+    }
+    seek(projectChanged ? 0 : m_positionUs);
+}
+
+void PreviewPlayback::seek(Timeline::Time positionUs) {
+    setPosition(std::clamp(positionUs, Timeline::Time{0}, m_durationUs));
+    if (!m_playing)
+        return;
+    if (m_positionUs == m_durationUs) {
+        setPlaying(false);
+        return;
+    }
+    const auto song = Timeline::songAt(m_songs, m_positionUs);
+    Q_ASSERT(song);
+    const auto &entry = m_songs.at(song->index);
+    const QUrl source = QUrl::fromLocalFile(QDir(m_folder).filePath(entry.path));
+    const auto startUs = m_positionUs - song->offsetUs;
+    // A repeated file at another Song Seam starts a separate playback segment.
+    const bool songChanged = !m_player || m_songStartUs != startUs || m_player->source() != source;
+    m_songStartUs = startUs;
+    m_songEndUs = startUs + std::min(entry.durationUs, m_durationUs - startUs);
+    m_pendingSeekMs = song->offsetUs / 1000;
+    if (songChanged)
+        loadSong(source);
+    applyPendingSeek();
+}
+
+void PreviewPlayback::togglePlaying() {
+    if (m_playing) {
+        setPlaying(false);
+    } else if (m_durationUs > 0) {
+        setPlaying(true);
+        seek(m_positionUs == m_durationUs ? 0 : m_positionUs);
+    }
+}
+
+void PreviewPlayback::setPosition(Timeline::Time positionUs) {
+    if (m_positionUs == positionUs)
+        return;
+    m_positionUs = positionUs;
+    emit positionChanged();
+}
+
+void PreviewPlayback::setPlaying(bool playing) {
+    if (m_playing == playing)
+        return;
+    m_playing = playing;
+    if (!playing) {
+        m_pendingSeekMs.reset();
+        if (m_player)
+            m_player->pause();
+    }
+    emit playingChanged();
+}
+
+void PreviewPlayback::loadSong(const QUrl &source) {
+    unloadSong();
+    // Leave multimedia construction and codec discovery off the start view and paused scrub path.
+    if (!m_audio)
+        m_audio = new QAudioOutput(this);
+    auto *player = new QMediaPlayer(this);
+    m_player = player;
+    player->setAudioOutput(m_audio);
+    connect(player, &QMediaPlayer::positionChanged, this, [this, player](qint64 positionMs) {
+        if (player != m_player || !m_playing || m_pendingSeekMs)
+            return;
+        const auto maxOffsetUs = m_songEndUs - m_songStartUs - 1;
+        const auto offsetUs = positionMs > maxOffsetUs / 1000 ? maxOffsetUs : positionMs * 1000;
+        setPosition(std::max(m_positionUs, m_songStartUs + offsetUs));
+    });
+    connect(player, &QMediaPlayer::seekableChanged, player, [this, player] {
+        if (player == m_player)
+            applyPendingSeek();
+    }, Qt::QueuedConnection);
+    connect(player, &QMediaPlayer::mediaStatusChanged, player, [this, player] {
+        if (player != m_player)
+            return;
+        if (player->mediaStatus() == QMediaPlayer::EndOfMedia && m_playing && !m_pendingSeekMs)
+            seek(m_songEndUs);
+        else
+            applyPendingSeek();
+    }, Qt::QueuedConnection);
+    connect(player, &QMediaPlayer::errorOccurred, player, [this, player](QMediaPlayer::Error, const QString &message) {
+        if (player != m_player)
+            return;
+        if (m_playing) {
+            setPlaying(false);
+            emit playbackError(tr("Could not play %1: %2").arg(player->source().fileName(), message));
+        }
+        unloadSong();
+    }, Qt::QueuedConnection);
+    player->setSource(source);
+}
+
+void PreviewPlayback::unloadSong() {
+    if (auto *player = std::exchange(m_player, nullptr)) {
+        player->stop();
+        player->setAudioOutput(nullptr);
+        player->deleteLater();
+    }
+}
+
+void PreviewPlayback::applyPendingSeek() {
+    if (!m_pendingSeekMs || !m_playing)
+        return;
+    const auto status = m_player->mediaStatus();
+    if (status == QMediaPlayer::NoMedia || status == QMediaPlayer::LoadingMedia || status == QMediaPlayer::InvalidMedia)
+        return;
+    if (*m_pendingSeekMs > 0 && !m_player->isSeekable())
+        return;
+    if (m_player->isSeekable()) {
+        const auto lastMs = std::max(qint64{0}, m_player->duration() - 1);
+        m_player->setPosition(std::min(*m_pendingSeekMs, lastMs));
+    }
+    m_pendingSeekMs.reset();
+    m_player->play();
+}
