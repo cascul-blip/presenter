@@ -1,0 +1,24 @@
+Presenter for Windows uses dynamically linked Qt 6.8.3 under the GNU Lesser
+General Public License version 3. You can replace the included Qt shared
+libraries with compatible builds. The Qt sources and third-party notices are
+available from:
+
+https://download.qt.io/archive/qt/6.8/6.8.3/submodules/
+https://doc.qt.io/qt-6.8/licenses-used-in-qt.html
+
+Qt Multimedia uses FFmpeg shared libraries under LGPL 2.1 or later.
+Qt's FFmpeg attribution, including the build script reference:
+
+https://github.com/qt/qtmultimedia/blob/v6.8.3/src/3rdparty/ffmpeg/qt_attribution.json
+
+The separate ffmpeg.exe and ffprobe.exe tools are the FFmpeg 9.1 Windows x64
+essentials build from Gyan Doshi, distributed under GPL version 3. See the
+ffmpeg-tools directory for the upstream license and build notices.
+
+https://github.com/GyanD/codexffmpeg/releases/tag/9.1
+https://github.com/FFmpeg/FFmpeg/commit/74e4393595
+https://www.gyan.dev/ffmpeg/builds/#libraries
+
+Microsoft Visual C++ Redistributable files:
+
+https://learn.microsoft.com/en-us/cpp/windows/redistributing-visual-cpp-files

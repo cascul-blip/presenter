@@ -43,6 +43,7 @@ add_executable(presenter src/main.cpp src/resources.qrc)
 target_link_libraries(presenter PRIVATE presenter_core)
 
 include(CTest)
+option(PRESENTER_FAIL_ON_TEST_SKIP "Fail CTest when a Qt test is skipped" OFF)
 if(BUILD_TESTING)
   find_package(Qt6 REQUIRED COMPONENTS Test)
   # The tests load the real Main.qml, so they carry the resources too.
@@ -54,12 +55,17 @@ if(BUILD_TESTING)
   target_link_libraries(presenter_export_tests PRIVATE presenter_core Qt6::Test)
   add_test(NAME presenter_export_tests COMMAND presenter_export_tests)
   set_tests_properties(presenter_export_tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+  if(PRESENTER_FAIL_ON_TEST_SKIP)
+    set_tests_properties(presenter_tests presenter_export_tests PROPERTIES FAIL_REGULAR_EXPRESSION "SKIP +:")
+  endif()
 endif()
 
 # `cmake --install build --prefix ~/.local` puts the app in the launcher
 # before it is packaged; a package installs the same files under /usr.
 include(GNUInstallDirs)
 install(TARGETS presenter RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
-install(FILES share/presenter.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
-install(FILES share/presenter.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  install(FILES share/presenter.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+  install(FILES share/presenter.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
+endif()
 install(FILES licenses/omacut.txt DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/presenter)

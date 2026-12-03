@@ -1,0 +1,103 @@
+name: Build and test
+
+on: push
+
+permissions:
+  contents: read
+
+env:
+  QT_QPA_PLATFORM: offscreen
+  QT_QUICK_BACKEND: software
+  QT_MEDIA_BACKEND: ffmpeg
+
+jobs:
+  linux:
+    name: Arch Linux
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install build, Qt, and headless playback dependencies
+        run: |
+          pacman -Syu --noconfirm --needed git cmake ninja ffmpeg qt6-base qt6-declarative \
+            qt6-multimedia qt6-multimedia-ffmpeg qt6-svg pulseaudio ttf-dejavu desktop-file-utils libxml2
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build Presenter and tests
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_TESTING=ON -DPRESENTER_FAIL_ON_TEST_SKIP=ON
+          cmake --build build --parallel 2
+      - name: Run all tests offscreen with a virtual audio output
+        run: |
+          export XDG_RUNTIME_DIR="$(mktemp -d)"
+          audio_dir="$(mktemp -d)"
+          chown pulse:pulse "$audio_dir"
+          export PULSE_SERVER="unix:$audio_dir/native"
+          pulseaudio --system --daemonize=yes --disallow-exit --exit-idle-time=-1 --use-pid-file=no -n \
+            --load="module-native-protocol-unix socket=$audio_dir/native auth-anonymous=1" \
+            --load="module-null-sink sink_name=presenter_ci"
+          pactl get-default-sink
+          ctest --test-dir build --output-on-failure --no-tests=error
+      - name: Verify installed launcher files
+        run: |
+          install_dir="$(mktemp -d)"
+          cmake --install build --prefix "$install_dir"
+          test -x "$install_dir/bin/presenter"
+          launcher="$install_dir/share/applications/presenter.desktop"
+          desktop-file-validate "$launcher"
+          grep -Fx 'Exec=presenter %f' "$launcher"
+          grep -Fx 'Icon=presenter' "$launcher"
+          xmllint --noout "$install_dir/share/icons/hicolor/scalable/apps/presenter.svg"
+
+  windows:
+    name: Windows x64
+    runs-on: windows-2022
+    timeout-minutes: 25
+    env:
+      QT_VERSION: '6.8.3'
+      FFMPEG_VERSION: '9.1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install Qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ env.QT_VERSION }}
+          arch: win64_msvc2022_64
+          modules: qtmultimedia
+      - name: Download the static FFmpeg tools
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $buildName = "ffmpeg-$env:FFMPEG_VERSION-essentials_build"
+          $archive = Join-Path $env:RUNNER_TEMP "$buildName.7z"
+          $uri = "https://github.com/GyanD/codexffmpeg/releases/download/$env:FFMPEG_VERSION/$buildName.7z"
+          Invoke-WebRequest -Uri $uri -OutFile $archive -MaximumRetryCount 3
+          $expectedSha256 = '835b9a733445ba7a56a37a26cf7bde84e2f3ce7da2a8ec984276bb2abb1b922c'
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $expectedSha256) {
+              throw "SHA-256 mismatch for $buildName"
+          }
+          & "$env:ProgramFiles/7-Zip/7z.exe" x -y $archive "-o$env:RUNNER_TEMP"
+          $ffmpegDist = Join-Path $env:RUNNER_TEMP $buildName
+          (Join-Path $ffmpegDist 'bin') >> $env:GITHUB_PATH
+          "FFMPEG_DIST=$ffmpegDist" >> $env:GITHUB_ENV
+      - name: Build Presenter and tests
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          cmake -S . -B build -G "Visual Studio 17 2022" -A x64 "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR" `
+            -DBUILD_TESTING=ON -DPRESENTER_FAIL_ON_TEST_SKIP=ON
+          cmake --build build --config Release --parallel 2
+      - name: Run all tests offscreen
+        run: ctest --test-dir build -C Release --output-on-failure --no-tests=error
+      - name: Assemble and verify the portable bundle
+        run: ./.github/scripts/package-windows.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Presenter-Windows-x64
+          path: dist/Presenter-Windows-x64/
+          if-no-files-found: error
