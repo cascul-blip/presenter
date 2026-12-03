@@ -20,6 +20,11 @@ class Backend : public QObject {
     Q_PROPERTY(qint64 soundtrackDurationUs READ soundtrackDurationUs NOTIFY soundtrackChanged)
     Q_PROPERTY(QVariantList songSeams READ songSeams NOTIFY soundtrackChanged)
     Q_PROPERTY(bool importingSongs READ importingSongs NOTIFY importingSongsChanged)
+    Q_PROPERTY(QVariantList pictures READ pictures NOTIFY timelineChanged)
+    Q_PROPERTY(QVariantList storyboard READ storyboard NOTIFY timelineChanged)
+    Q_PROPERTY(int pictureInsertionSlot READ pictureInsertionSlot NOTIFY pictureDragChanged)
+    Q_PROPERTY(QVariantMap pictureDragPreview READ pictureDragPreview NOTIFY pictureDragChanged)
+    Q_PROPERTY(QString draggedPictureId READ draggedPictureId NOTIFY pictureDragChanged)
 
 public:
     explicit Backend(FilePicker &filePicker, QSettings &settings, QObject *parent = nullptr);
@@ -37,6 +42,14 @@ public:
     QVariantList songSeams() const;
     bool importingSongs() const { return m_songImportContext != nullptr; }
 
+    const ProjectStore::Project &project() const { return m_project; }
+    const Timeline::Derived &timeline() const { return m_timeline; }
+    QVariantList pictures() const;
+    QVariantList storyboard() const;
+    int pictureInsertionSlot() const { return m_pictureDrag ? m_pictureDrag->slot : -1; }
+    QVariantMap pictureDragPreview() const { return m_pictureDrag ? m_pictureDrag->preview : QVariantMap{}; }
+    QString draggedPictureId() const { return m_pictureDrag ? m_pictureDrag->pictureId : QString{}; }
+
     Q_INVOKABLE void newProject();
     Q_INVOKABLE void openProject();
     Q_INVOKABLE void openRecentProject(const QString &folder);
@@ -45,6 +58,15 @@ public:
     Q_INVOKABLE void importSongUrls(const QList<QUrl> &urls);
     Q_INVOKABLE void moveSong(int from, int to);
     Q_INVOKABLE void removeSong(int index);
+    Q_INVOKABLE void importPictures();
+    Q_INVOKABLE void importPictureUrls(const QList<QUrl> &urls);
+    Q_INVOKABLE void importMediaUrls(const QList<QUrl> &urls);
+    Q_INVOKABLE void reusePicture(const QString &pictureId);
+    Q_INVOKABLE void removePicture(const QString &pictureId);
+    Q_INVOKABLE bool beginPictureDrag(const QString &pictureId);
+    Q_INVOKABLE void previewPictureDrag(int slot);
+    Q_INVOKABLE void commitPictureDrag();
+    Q_INVOKABLE void cancelPictureDrag();
 
 signals:
     void projectChanged();
@@ -52,6 +74,8 @@ signals:
     void errorMessageChanged();
     void soundtrackChanged();
     void importingSongsChanged();
+    void timelineChanged();
+    void pictureDragChanged();
 
 private:
     void chooseProjectFolder(bool create);
@@ -61,10 +85,24 @@ private:
     void cancelSongImports();
     void addProbedSong(const QString &source, const MediaProcessRunner::ProbeResult &result);
     void saveSoundtrack(QList<ProjectStore::Song> songs);
+    qsizetype pictureIndex(const QString &pictureId) const;
+    bool savePictures(QList<ProjectStore::Picture> pictures);
+    void updateTimeline();
+    QVariantMap pictureCard(const ProjectStore::Picture &picture, qsizetype slot,
+                            const Timeline::Interval *interval) const;
 
     FilePicker &m_filePicker;
     QSettings &m_settings;
     ProjectStore::Project m_project;
+    Timeline::Derived m_timeline;
+    struct PictureDrag {
+        QString pictureId;
+        QList<ProjectStore::Picture> base;
+        QList<ProjectStore::Picture> candidate;
+        int slot = -1;
+        QVariantMap preview;
+    };
+    std::optional<PictureDrag> m_pictureDrag;
     QStringList m_recentProjects;
     QString m_errorMessage;
     FfmpegMediaProcessRunner m_defaultMediaRunner;

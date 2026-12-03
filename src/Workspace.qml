@@ -7,6 +7,12 @@ Item {
     id: page
     required property color panelColor
     required property color secondaryText
+    property string selectedPictureId: ""
+
+    Connections {
+        target: backend
+        function onProjectChanged() { page.selectedPictureId = "" }
+    }
 
     function formatTime(microseconds) {
         const seconds = Math.floor(microseconds / 1000000)
@@ -20,7 +26,7 @@ Item {
         enabled: backend.projectFolder !== ""
         onEntered: drag => { drag.accepted = drag.hasUrls && (drag.supportedActions & Qt.CopyAction) !== 0 }
         onDropped: drop => {
-            backend.importSongUrls(drop.urls)
+            backend.importMediaUrls(drop.urls)
             drop.accept(Qt.CopyAction)
         }
     }
@@ -51,66 +57,15 @@ Item {
             Layout.fillHeight: true
             spacing: 16
 
-            Rectangle {
+            Storyboard {
                 objectName: "storyboard"
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                color: page.panelColor
-                radius: theme.radius
-
-                ColumnLayout {
-                    anchors.fill: parent
-                    anchors.margins: 20
-                    spacing: 16
-                    Label {
-                        text: qsTr("Storyboard")
-                        font.pixelSize: 20
-                        font.weight: Font.DemiBold
-                    }
-                    Item {
-                        Layout.fillWidth: true
-                        Layout.fillHeight: true
-
-                        Label {
-                            anchors.fill: parent
-                            visible: seamList.count === 0
-                            text: qsTr("No Pictures in this Project.")
-                            wrapMode: Text.Wrap
-                            horizontalAlignment: Text.AlignHCenter
-                            verticalAlignment: Text.AlignVCenter
-                            color: page.secondaryText
-                        }
-                        ListView {
-                            id: seamList
-                            anchors.fill: parent
-                            clip: true
-                            spacing: 12
-                            model: backend.songSeams
-                            ScrollBar.vertical: ScrollBar {}
-                            delegate: RowLayout {
-                                required property int index
-                                required property var modelData
-                                width: ListView.view.width
-                                spacing: 12
-                                Rectangle {
-                                    Layout.preferredHeight: 1
-                                    Layout.preferredWidth: 20
-                                    color: theme.accent
-                                }
-                                Label {
-                                    objectName: "songSeam" + index
-                                    text: qsTr("Song Seam · %1").arg(page.formatTime(modelData))
-                                    color: page.secondaryText
-                                }
-                                Rectangle {
-                                    Layout.fillWidth: true
-                                    Layout.preferredHeight: 1
-                                    color: theme.accent
-                                }
-                            }
-                        }
-                    }
-                }
+                panelColor: page.panelColor
+                secondaryText: page.secondaryText
+                formatTime: page.formatTime
+                selectedPictureId: page.selectedPictureId
+                onPictureSelected: pictureId => { page.selectedPictureId = pictureId }
             }
 
             ColumnLayout {

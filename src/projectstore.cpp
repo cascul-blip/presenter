@@ -7,6 +7,7 @@
 #include <QJsonDocument>
 #include <QLockFile>
 #include <QSaveFile>
+#include <QSet>
 #include <QUuid>
 
 #include <limits>
@@ -37,7 +38,7 @@ QString ProjectStore::create(const QString &path, Project &project) {
     if (manifest.exists() || manifest.isSymLink())
         return tr("This folder already has a Project. Choose Open Project to load it.");
 
-    Project initial{folder, {{"version", 1}, {"pictures", QJsonArray{}}}, {}};
+    Project initial{folder, {{"version", 1}}, {}, {}};
     const QString error = save(initial);
     if (error.isEmpty())
         project = std::move(initial);
@@ -73,7 +74,28 @@ QString ProjectStore::open(const QString &path, Project &project) {
         totalDuration += duration;
     }
 
-    project = {folder, std::move(data), std::move(soundtrack)};
+    QList<Picture> pictures;
+    QSet<QString> pictureIds;
+    for (const QJsonValue &entry : data.take("pictures").toArray()) {
+        const QJsonObject picture = entry.toObject();
+        const QString id = picture.value("id").toString();
+        const QString relativePath = normalizeMediaPath(picture.value("path").toString());
+        const QString name = picture.value("name").toString();
+        const QJsonValue start = picture.value("fixedStartUs");
+        const QJsonValue end = picture.value("fixedEndUs");
+        // A pair of distinct fallbacks distinguishes invalid values from any integer.
+        if (id.isEmpty() || pictureIds.contains(id) || relativePath.isEmpty() || name.isEmpty()
+            || (!start.isUndefined() && start.toInteger(0) != start.toInteger(1))
+            || (!end.isUndefined() && end.toInteger(0) != end.toInteger(1)))
+            return tr("The Project manifest in %1 is invalid or uses an unsupported version.").arg(folder);
+
+        pictureIds.insert(id);
+        pictures.append({id, relativePath, name,
+                         start.isUndefined() ? std::nullopt : std::optional(start.toInteger()),
+                         end.isUndefined() ? std::nullopt : std::optional(end.toInteger())});
+    }
+
+    project = {folder, std::move(data), std::move(soundtrack), std::move(pictures)};
     return {};
 }
 
@@ -84,7 +106,18 @@ QString ProjectStore::save(const Project &project) {
     for (const Song &song : project.soundtrack)
         soundtrack.append(QJsonObject{{"path", song.path}, {"name", song.name}, {"durationUs", song.durationUs}});
 
+    QJsonArray pictures;
+    for (const Picture &picture : project.pictures) {
+        QJsonObject entry{{"id", picture.id}, {"path", picture.path}, {"name", picture.name}};
+        if (picture.fixedStartUs)
+            entry.insert("fixedStartUs", *picture.fixedStartUs);
+        if (picture.fixedEndUs)
+            entry.insert("fixedEndUs", *picture.fixedEndUs);
+        pictures.append(entry);
+    }
+
     QJsonObject manifestData = project.manifest;
+    manifestData.insert("pictures", pictures);
     manifestData.insert("soundtrack", soundtrack);
     const QByteArray data = QJsonDocument(manifestData).toJson();
     if (!manifest.open(QIODevice::WriteOnly) || manifest.write(data) != data.size() || !manifest.commit())

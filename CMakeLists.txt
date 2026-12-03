@@ -23,6 +23,7 @@ endif()
 add_library(presenter_core STATIC
   src/backend.cpp src/backend.h
   src/projectstore.cpp src/projectstore.h
+  src/timeline.cpp src/timeline.h
   src/filepicker.h
   src/mediaprocessrunner.cpp src/mediaprocessrunner.h
   src/theme.cpp src/theme.h

@@ -5,20 +5,20 @@
 #include <QObject>
 #include <QString>
 
+#include "timeline.h"
+
 class ProjectStore : public QObject {
     Q_OBJECT
 
 public:
-    struct Song {
-        QString path;
-        QString name;
-        qint64 durationUs = 0;
-    };
+    using Song = Timeline::Song;
+    using Picture = Timeline::Picture;
 
     struct Project {
         QString folder;
         QJsonObject manifest;
         QList<Song> soundtrack;
+        QList<Picture> pictures;
     };
 
     static QString create(const QString &folder, Project &project);

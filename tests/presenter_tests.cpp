@@ -3,10 +3,12 @@
 #include <QDragEnterEvent>
 #include <QDropEvent>
 #include <QFile>
+#include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMimeData>
+#include <QPointer>
 #include <QSettings>
 #include <QStandardPaths>
 #include <QLocalServer>
@@ -434,6 +436,145 @@ private slots:
         QVERIFY(backend.errorMessage().contains("Broken.wav"));
     }
 
+    void pictureCopiesAndReuseSurviveMovingTheProject() {
+        QTemporaryDir dir;
+        FakeFilePicker picker;
+        QSettings settings(dir.filePath("settings.ini"), QSettings::IniFormat);
+        Backend backend(picker, settings);
+        picker.folder = dir.filePath("Slides");
+        QVERIFY(QDir().mkdir(picker.folder));
+        backend.newProject();
+
+        QImage image(16, 9, QImage::Format_RGB32);
+        image.fill(Qt::blue);
+        const QString source = dir.filePath("Cover.png");
+        QVERIFY(image.save(source, "PNG"));
+        picker.files = {QUrl::fromLocalFile(source)};
+        backend.importPictures();
+
+        QCOMPARE(backend.project().pictures.size(), 1);
+        const auto original = backend.project().pictures.first();
+        QVERIFY(QDir::isRelativePath(original.path));
+        QVERIFY(original.path.startsWith("media/"));
+        QCOMPARE(read(QDir(picker.folder).filePath(original.path)), read(source));
+        QVERIFY(!backend.pictures().first().toMap().value("timed").toBool());
+
+        backend.reusePicture(original.id);
+        QCOMPARE(backend.project().pictures.size(), 2);
+        const auto reused = backend.project().pictures.last();
+        QVERIFY(original.id != reused.id);
+        QCOMPARE(reused.path, original.path);
+        backend.closeProject();
+
+        const QString moved = dir.filePath("Moved Slides");
+        QVERIFY(QDir().rename(picker.folder, moved));
+        const QString manifest = QDir(moved).filePath("presenter.json");
+        QJsonObject data = readCatalog(manifest);
+        QJsonArray pictures = data.value("pictures").toArray();
+        QJsonObject first = pictures.first().toObject();
+        first.insert("path", QString(original.path).replace('/', '\\'));
+        pictures.replace(0, first);
+        data.insert("pictures", pictures);
+        QVERIFY(write(manifest, QJsonDocument(data).toJson()));
+
+        backend.openRecentProject(moved);
+        QCOMPARE(backend.project().pictures.size(), 2);
+        QCOMPARE(backend.project().pictures.first().path, original.path);
+        QCOMPARE(backend.project().pictures.last().id, reused.id);
+        const QString copied = QDir(moved).filePath(original.path);
+        QCOMPARE(backend.pictures().first().toMap().value("source").toUrl(), QUrl::fromLocalFile(copied));
+        backend.removePicture(original.id);
+        backend.removePicture(reused.id);
+        backend.closeProject();
+        backend.openRecentProject(moved);
+        QVERIFY(backend.project().pictures.isEmpty());
+        QCOMPARE(read(copied), read(source));
+
+        backend.importPictureUrls({QUrl::fromLocalFile(copied)});
+        QCOMPARE(backend.project().pictures.size(), 1);
+        QCOMPARE(backend.project().pictures.first().path, original.path);
+    }
+
+    void pictureDragPreviewsTheFrozenOrderAndSavesOnlyOnDrop() {
+        QTemporaryDir dir;
+        FakeFilePicker picker;
+        FakeMediaProcessRunner runner;
+        QSettings settings(dir.filePath("settings.ini"), QSettings::IniFormat);
+        Backend backend(picker, settings, runner);
+        picker.folder = dir.filePath("Slides");
+        QVERIFY(QDir().mkdir(picker.folder));
+        backend.newProject();
+
+        QImage image(16, 9, QImage::Format_RGB32);
+        image.fill(Qt::red);
+        const QString first = dir.filePath("First.jpg");
+        const QString middle = dir.filePath("Middle.png");
+        const QString last = dir.filePath("Last.png");
+        QVERIFY(image.save(first, "JPEG"));
+        QVERIFY(image.save(middle, "PNG"));
+        QVERIFY(image.save(last, "PNG"));
+        backend.importPictureUrls({QUrl::fromLocalFile(first), QUrl::fromLocalFile(middle), QUrl::fromLocalFile(last)});
+        QCOMPARE(backend.project().pictures.size(), 3);
+
+        const QString track = dir.filePath("Music.wav");
+        QVERIFY(write(track, "sample"));
+        backend.importSongUrls({QUrl::fromLocalFile(track)});
+        runner.completeProbe(10'000'000);
+
+        // A Project may already have Fixed Times when its Pictures are reordered.
+        const QString manifest = QDir(picker.folder).filePath("presenter.json");
+        QJsonObject data = readCatalog(manifest);
+        QJsonArray pictures = data.value("pictures").toArray();
+        QJsonObject pinned = pictures.at(1).toObject();
+        pinned.insert("fixedStartUs", 4'000'000);
+        pinned.insert("fixedEndUs", 6'000'000);
+        pictures.replace(1, pinned);
+        data.insert("pictures", pictures);
+        QVERIFY(write(manifest, QJsonDocument(data).toJson()));
+
+        backend.openRecentProject(picker.folder);
+        const QByteArray before = read(manifest);
+        const auto order = backend.pictures();
+        const QString firstId = order.at(0).toMap().value("id").toString();
+        const QString pinnedId = order.at(1).toMap().value("id").toString();
+        const QString lastId = order.at(2).toMap().value("id").toString();
+        QCOMPARE(order.at(0).toMap().value("endUs").toLongLong(), 4'000'000);
+        QCOMPARE(order.at(2).toMap().value("startUs").toLongLong(), 6'000'000);
+
+        auto startDuringDrag = [&](const QString &id) {
+            return backend.pictureDragPreview().value(id).toMap().value("startUs").toLongLong();
+        };
+        QSignalSpy saves(&backend, &Backend::timelineChanged);
+        QVERIFY(backend.beginPictureDrag(firstId));
+        backend.previewPictureDrag(3);
+        QCOMPARE(backend.pictureInsertionSlot(), 3);
+        QCOMPARE(startDuringDrag(firstId), 8'000'000);
+        QCOMPARE(startDuringDrag(lastId), 6'000'000);
+        QCOMPARE(backend.pictures(), order);
+
+        backend.previewPictureDrag(2);
+        QCOMPARE(startDuringDrag(firstId), 6'000'000);
+        QCOMPARE(startDuringDrag(lastId), 8'000'000);
+        backend.cancelPictureDrag();
+        QCOMPARE(backend.pictureInsertionSlot(), -1);
+        QCOMPARE(saves.count(), 0);
+        QCOMPARE(read(manifest), before);
+
+        QVERIFY(backend.beginPictureDrag(firstId));
+        backend.previewPictureDrag(3);
+        backend.commitPictureDrag();
+        QCOMPARE(saves.count(), 1);
+        QCOMPARE(backend.project().pictures.at(0).id, pinnedId);
+        QCOMPARE(backend.project().pictures.at(1).id, lastId);
+        QCOMPARE(backend.project().pictures.at(2).id, firstId);
+
+        backend.closeProject();
+        backend.openRecentProject(picker.folder);
+        QCOMPARE(backend.project().pictures.at(2).id, firstId);
+        QCOMPARE(backend.pictures().at(2).toMap().value("startUs").toLongLong(), 8'000'000);
+        QCOMPARE(backend.project().pictures.at(0).fixedStartUs.value_or(-1), 4'000'000);
+    }
+
     void themeFallsBack() {
         QTemporaryDir dir;
         Theme theme(dir.path());
@@ -685,11 +826,35 @@ private slots:
         QTRY_VERIFY(workspace->isVisible());
 
         auto click = [&](const QString &name) {
+            // A delegate exists before Qt Quick positions its children.
+            QSignalSpy frames(window, &QQuickWindow::frameSwapped);
+            window->update();
+            QTRY_VERIFY(!frames.isEmpty());
             auto *button = item(workspace, name);
             QVERIFY(button && button->isVisible());
             const QPoint center = button->mapToScene(QPointF(button->width() / 2, button->height() / 2)).toPoint();
             QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, center);
         };
+        QImage opening(16, 9, QImage::Format_RGB32);
+        opening.fill(Qt::blue);
+        const QString picture = dir.filePath("Opening.PNG");
+        QVERIFY(opening.save(picture, "PNG"));
+        picker.files = {QUrl::fromLocalFile(picture)};
+        click("importPicturesButton");
+        QTRY_VERIFY(item(workspace, "pictureCard0"));
+        QCOMPARE(item(workspace, "pictureName0")->property("text").toString(), QString("Opening.PNG"));
+        QCOMPARE(picker.lastRequest.mode, FilePicker::Mode::OpenFiles);
+        QVERIFY(picker.lastRequest.multiple);
+        click("reusePicture0");
+        QTRY_VERIFY(item(workspace, "pictureCard1"));
+        const QVariantMap original = backend.pictures().at(0).toMap();
+        const QVariantMap reuse = backend.pictures().at(1).toMap();
+        QVERIFY(original.value("id") != reuse.value("id"));
+        QCOMPARE(original.value("path"), reuse.value("path"));
+        click("removePicture0");
+        QTRY_VERIFY(!item(workspace, "pictureCard1"));
+        QCOMPARE(backend.pictures().first().toMap().value("id"), reuse.value("id"));
+
         const QString first = dir.filePath("First.wav");
         const QString second = dir.filePath("Second.m4a");
         QVERIFY(write(first, "one"));
@@ -700,21 +865,51 @@ private slots:
         runner.completeProbe(1'250'000);
         QTRY_VERIFY(item(workspace, "songTitle0"));
 
-        QMimeData dragData;
-        dragData.setUrls({QUrl::fromLocalFile(second)});
-        const QPoint dropPosition = item(workspace, "storyboard")->mapToScene(QPointF(20, 20)).toPoint();
-        const auto actions = Qt::CopyAction | Qt::MoveAction;
+        auto dropFiles = [&](const QList<QUrl> &urls) {
+            QMimeData dragData;
+            dragData.setUrls(urls);
+            const QPoint position = item(workspace, "storyboard")->mapToScene(QPointF(20, 20)).toPoint();
+            const auto actions = Qt::CopyAction | Qt::MoveAction;
 #if QT_VERSION >= QT_VERSION_CHECK(6, 12, 0)
-        QDragEnterEvent enter(QPointF(dropPosition), actions, &dragData, Qt::LeftButton, Qt::ShiftModifier);
+            QDragEnterEvent enter(QPointF(position), actions, &dragData, Qt::LeftButton, Qt::ShiftModifier);
 #else
-        QDragEnterEvent enter(dropPosition, actions, &dragData, Qt::LeftButton, Qt::ShiftModifier);
+            QDragEnterEvent enter(position, actions, &dragData, Qt::LeftButton, Qt::ShiftModifier);
 #endif
-        QCoreApplication::sendEvent(window, &enter);
-        QVERIFY(enter.isAccepted());
-        QDropEvent drop(dropPosition, actions, &dragData, Qt::LeftButton, Qt::ShiftModifier);
-        QCoreApplication::sendEvent(window, &drop);
-        QVERIFY(drop.isAccepted());
-        QCOMPARE(drop.dropAction(), Qt::CopyAction);
+            QCoreApplication::sendEvent(window, &enter);
+            QVERIFY(enter.isAccepted());
+            QDropEvent drop(position, actions, &dragData, Qt::LeftButton, Qt::ShiftModifier);
+            QCoreApplication::sendEvent(window, &drop);
+            QVERIFY(drop.isAccepted());
+            QCOMPARE(drop.dropAction(), Qt::CopyAction);
+        };
+
+        const QString secondPicture = dir.filePath("Ending.jpg");
+        QVERIFY(opening.save(secondPicture, "JPEG"));
+        dropFiles({QUrl::fromLocalFile(secondPicture)});
+        QTRY_VERIFY(item(workspace, "pictureCard1"));
+        QTRY_COMPARE(item(workspace, "pictureTime0")->property("text").toString(), QString("0:00 – 0:00.625"));
+        QTRY_COMPARE(item(workspace, "pictureTime1")->property("text").toString(), QString("0:00.625 – 0:01.25"));
+
+        QPointer<QQuickItem> firstCard(item(workspace, "pictureCard0"));
+        auto *dragHandle = item(workspace, "pictureDragHandle0");
+        QTRY_VERIFY(dragHandle && dragHandle->height() > 80);
+        auto *secondCard = item(workspace, "pictureCard1");
+        QTRY_VERIFY(secondCard->x() > firstCard->x());
+        const QPoint origin = dragHandle->mapToScene({20, 20}).toPoint();
+        const QPoint destination = secondCard->mapToScene({secondCard->width() - 14, 25}).toPoint();
+
+        QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, origin);
+        QTest::mouseMove(window, destination);
+        QTRY_COMPARE(backend.pictureInsertionSlot(), 2);
+        QVERIFY(item(workspace, "pictureInsertion1")->isVisible());
+        QCOMPARE(item(workspace, "pictureCard0"), firstCard.data());
+        QCOMPARE(item(workspace, "pictureName0")->property("text").toString(), QString("Opening.PNG"));
+        QCOMPARE(item(workspace, "pictureTime0")->property("text").toString(), QString("0:00.625 – 0:01.25"));
+        QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, destination);
+        QTRY_COMPARE(item(workspace, "pictureName0")->property("text").toString(), QString("Ending.jpg"));
+        QCOMPARE(backend.pictureInsertionSlot(), -1);
+
+        dropFiles({QUrl::fromLocalFile(second)});
         QTRY_VERIFY(!runner.probes.isEmpty());
         runner.completeProbe(2'500'000);
         QTRY_VERIFY(item(workspace, "songTitle1") && item(workspace, "songSeam0"));
