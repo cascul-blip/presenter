@@ -8,6 +8,7 @@ Item {
     required property color panelColor
     required property color secondaryText
     property string selectedPictureId: ""
+    readonly property color conflictColor: theme.light ? "#b42318" : "#ff7373"
 
     Connections {
         target: backend
@@ -15,6 +16,8 @@ Item {
     }
 
     function formatTime(microseconds) {
+        if (microseconds < 0)
+            return "−" + formatTime(-microseconds)
         const seconds = Math.floor(microseconds / 1000000)
         const fraction = microseconds % 1000000
         const timestamp = Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0")
@@ -64,6 +67,7 @@ Item {
                 panelColor: page.panelColor
                 secondaryText: page.secondaryText
                 formatTime: page.formatTime
+                conflictColor: page.conflictColor
                 selectedPictureId: page.selectedPictureId
                 onPictureSelected: pictureId => { page.selectedPictureId = pictureId }
             }
@@ -81,31 +85,16 @@ Item {
                     secondaryText: page.secondaryText
                     formatTime: page.formatTime
                 }
-                Rectangle {
-                    objectName: "inspector"
+                PictureInspector {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
-                    Layout.preferredHeight: 110
-                    color: page.panelColor
-                    radius: theme.radius
-
-                    ColumnLayout {
-                        anchors.fill: parent
-                        anchors.margins: 16
-                        spacing: 8
-                        Label {
-                            text: qsTr("Picture Inspector")
-                            font.pixelSize: 16
-                            font.weight: Font.DemiBold
-                        }
-                        Label {
-                            Layout.fillWidth: true
-                            text: qsTr("Select a Picture to inspect it.")
-                            wrapMode: Text.Wrap
-                            color: page.secondaryText
-                        }
-                        Item { Layout.fillHeight: true }
-                    }
+                    Layout.minimumHeight: 88
+                    Layout.preferredHeight: picture ? 205 : 110
+                    panelColor: page.panelColor
+                    secondaryText: page.secondaryText
+                    conflictColor: page.conflictColor
+                    formatTime: page.formatTime
+                    selectedPictureId: page.selectedPictureId
                 }
                 Rectangle {
                     Layout.fillWidth: true

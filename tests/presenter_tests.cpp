@@ -592,6 +592,156 @@ private slots:
         QCOMPARE(backend.project().pictures.at(2).id, firstId);
         QCOMPARE(backend.pictures().at(2).toMap().value("startUs").toLongLong(), 8'000'000);
         QCOMPARE(backend.project().pictures.at(0).fixedStartUs.value_or(-1), 4'000'000);
+
+        data = readCatalog(manifest);
+        pictures = data.value("pictures").toArray();
+        pinned = pictures.at(0).toObject();
+        pinned.insert("fixedEndUs", 4'000'000);
+        pictures.replace(0, pinned);
+        data.insert("pictures", pictures);
+        QVERIFY(write(manifest, QJsonDocument(data).toJson()));
+        backend.openRecentProject(picker.folder);
+        QVERIFY(backend.timeline().zones.isEmpty());
+        QCOMPARE(backend.timeline().durationUs, 10'000'000);
+    }
+
+    void fixedEndsReorderResplitZonesAndPreserveConflictsAcrossSoundtrackChanges() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QSettings settings(dir.filePath("settings.ini"), QSettings::IniFormat);
+        FakeFilePicker picker;
+        FakeMediaProcessRunner runner;
+        Backend backend(picker, settings, runner);
+        picker.folder = dir.filePath("Slides");
+        QVERIFY(QDir().mkdir(picker.folder));
+        backend.newProject();
+        QImage image(16, 9, QImage::Format_RGB32);
+        image.fill(Qt::blue);
+        const QString picture = dir.filePath("Slide.png");
+        QVERIFY(image.save(picture));
+        backend.importPictureUrls({QUrl::fromLocalFile(picture)});
+        const QString a = backend.project().pictures.at(0).id;
+        backend.reusePicture(a);
+        const QString b = backend.project().pictures.at(1).id;
+        backend.reusePicture(b);
+        const QString c = backend.project().pictures.at(2).id;
+        const QString first = dir.filePath("First.wav");
+        const QString second = dir.filePath("Second.wav");
+        QVERIFY(write(first, "one"));
+        QVERIFY(write(second, "two"));
+        backend.importSongUrls({QUrl::fromLocalFile(first), QUrl::fromLocalFile(second)});
+        runner.completeProbe(10'000'000);
+        runner.completeProbe(10'000'000);
+
+        const auto flexible = backend.pictures();
+        backend.toggleFixedTime(a, false, true);
+        QCOMPARE(backend.project().pictures.at(0).fixedEndUs.value_or(-1), 6'666'667);
+        for (qsizetype i = 0; i < flexible.size(); ++i) {
+            QCOMPARE(backend.pictures().at(i).toMap().value("startUs"), flexible.at(i).toMap().value("startUs"));
+            QCOMPARE(backend.pictures().at(i).toMap().value("endUs"), flexible.at(i).toMap().value("endUs"));
+        }
+        backend.toggleFixedTime(a, false, false);
+        QCOMPARE(backend.pictures(), flexible);
+        backend.toggleFixedTime(a, false, true);
+        backend.toggleFixedTime(b, true, true);
+        backend.setFixedTime(b, true, 10'000'000);
+        QVERIFY(backend.exportReady());
+
+        backend.setFixedTime(a, false, 16'000'000);
+        QCOMPARE(backend.project().pictures.at(0).id, b);
+        QCOMPARE(backend.project().pictures.at(1).id, a);
+        QCOMPARE(backend.project().pictures.at(2).id, c);
+        QCOMPARE(backend.timeline().zones.first().endUs, 10'000'000);
+        QVERIFY(backend.timeline().zones.first().pictures.isEmpty());
+        QCOMPARE(backend.pictures().at(0).toMap().value("endUs").toLongLong(), 13'000'000);
+        QCOMPARE(backend.pictures().at(1).toMap().value("startUs").toLongLong(), 13'000'000);
+        QCOMPARE(backend.pictures().at(1).toMap().value("endUs").toLongLong(), 16'000'000);
+        QCOMPARE(backend.pictures().at(2).toMap().value("startUs").toLongLong(), 16'000'000);
+
+        backend.snapFixedTime(a, false, 10'000'000);
+        QCOMPARE(backend.project().pictures.at(0).id, a);
+        backend.setFixedTime(b, false, 18'000'000);
+        backend.setFixedTime(a, false, 16'000'000);
+        QCOMPARE(backend.project().pictures.at(0).id, b);
+        QCOMPARE(backend.project().pictures.at(0).fixedEndUs.value_or(-1), 18'000'000);
+        QCOMPARE(backend.project().pictures.at(1).fixedEndUs.value_or(-1), 16'000'000);
+        QVERIFY(backend.timeline().conflicts.value(a).contains(Timeline::Conflict::Overlap));
+        QVERIFY(backend.timeline().conflicts.value(b).contains(Timeline::Conflict::Overlap));
+        QVERIFY(!backend.timeline().conflicts.contains(c));
+        QVERIFY(!backend.exportReady());
+        QVERIFY(backend.timeline().zones.isEmpty());
+        QCOMPARE(backend.songSeams().size(), 1);
+        backend.snapFixedTime(a, false, 10'000'000);
+        QVERIFY(backend.exportReady());
+
+        backend.removeSong(1);
+        QVERIFY(backend.timeline().conflicts.value(b).contains(Timeline::Conflict::EndOutOfRange));
+        QVERIFY(!backend.exportReady());
+        backend.removeSong(0);
+        QVERIFY(backend.timeline().conflicts.isEmpty());
+        QVERIFY(backend.timeline().zones.isEmpty());
+        backend.toggleFixedTime(b, false, false);
+        backend.setFixedTime(b, false, 0);
+        backend.closeProject();
+        backend.openRecentProject(picker.folder);
+        QCOMPARE(backend.project().pictures.at(1).fixedEndUs.value_or(-1), 18'000'000);
+        QCOMPARE(backend.project().pictures.at(1).fixedStartUs.value_or(-1), 10'000'000);
+        QVERIFY(!backend.exportReady());
+        backend.importSongUrls({QUrl::fromLocalFile(second)});
+        runner.completeProbe(20'000'000);
+        QVERIFY(backend.exportReady());
+        backend.setFixedTime(a, true, -1);
+        QVERIFY(backend.timeline().conflicts.value(a).contains(Timeline::Conflict::StartOutOfRange));
+        backend.toggleFixedTime(a, true, false);
+        QVERIFY(backend.exportReady());
+    }
+
+    void fixedStartDragSnapsReordersAndShiftsBothBoundariesOnDrop() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString folder = dir.filePath("Slides");
+        QVERIFY(QDir().mkdir(folder));
+        ProjectStore::Project project;
+        QVERIFY(ProjectStore::create(folder, project).isEmpty());
+        project.pictures = {
+            {"a", "media/a.png", "A", {}, {}},
+            {"b", "media/b.png", "B", 4'000'000, 5'000'000},
+            {"c", "media/c.png", "C", 9'000'000, {}},
+        };
+        project.soundtrack = {
+            {"media/one.wav", "One", 8'000'000},
+            {"media/two.wav", "Two", 4'000'000},
+            {"media/three.wav", "Three", 12'000'000},
+        };
+        QVERIFY(ProjectStore::save(project).isEmpty());
+        FakeFilePicker picker;
+        QSettings settings(dir.filePath("settings.ini"), QSettings::IniFormat);
+        Backend backend(picker, settings);
+        backend.openRecentProject(folder);
+        const QByteArray saved = read(QDir(folder).filePath("presenter.json"));
+
+        QVERIFY(backend.beginPictureDrag("b"));
+        backend.previewFixedPictureDrag(3, 10'000'000, 2'000'000);
+        auto preview = backend.pictureDragPreview().value("b").toMap();
+        QCOMPARE(preview.value("startUs").toLongLong(), 8'000'000);
+        QCOMPARE(preview.value("endUs").toLongLong(), 9'000'000);
+        backend.previewFixedPictureDrag(1, 11'000'000, 2'000'000);
+        preview = backend.pictureDragPreview().value("b").toMap();
+        QCOMPARE(preview.value("startUs").toLongLong(), 12'000'000);
+        QCOMPARE(preview.value("endUs").toLongLong(), 13'000'000);
+        QCOMPARE(backend.pictureInsertionSlot(), 3);
+        QCOMPARE(read(QDir(folder).filePath("presenter.json")), saved);
+        QVERIFY(backend.exportReady());
+        QSignalSpy commits(&backend, &Backend::timelineChanged);
+        backend.commitPictureDrag();
+        QCOMPARE(commits.count(), 1);
+        QCOMPARE(backend.project().pictures.at(2).id, QString("b"));
+        QCOMPARE(backend.project().pictures.at(2).fixedStartUs.value_or(-1), 12'000'000);
+        QCOMPARE(backend.project().pictures.at(2).fixedEndUs.value_or(-1), 13'000'000);
+        QVERIFY(backend.timeline().zones.last().pictures.isEmpty());
+        backend.moveSong(2, 1);
+        QCOMPARE(backend.songSeams().at(1).toLongLong(), 20'000'000);
+        QCOMPARE(backend.project().pictures.at(2).fixedStartUs.value_or(-1), 12'000'000);
     }
 
     void previewSeeksToPicturesAndBlackZonesAtExactCuts() {
@@ -1057,6 +1207,15 @@ private slots:
             QTRY_VERIFY(!frames.isEmpty());
             auto *button = item(workspace, name);
             QVERIFY(button && button->isVisible());
+            for (auto *ancestor = button->parentItem(); ancestor; ancestor = ancestor->parentItem()) {
+                const QVariant contentY = ancestor->property("contentY");
+                if (!contentY.isValid())
+                    continue;
+                const qreal controlY = button->mapToItem(ancestor, {0, button->height() / 2}).y();
+                const qreal extent = ancestor->property("contentHeight").toReal();
+                ancestor->setProperty("contentY", qBound(0.0, contentY.toReal() + controlY - ancestor->height() / 2,
+                                                         qMax(0.0, extent - ancestor->height())));
+            }
             const QPoint center = button->mapToScene(QPointF(button->width() / 2, button->height() / 2)).toPoint();
             QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, center);
         };
@@ -1156,6 +1315,60 @@ private slots:
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!help->property("visible").toBool());
 
+        click("pictureDragHandle0");
+        QTRY_COMPARE(item(workspace, "inspectedPictureName")->property("text").toString(), QString("Ending.jpg"));
+        QTRY_VERIFY(!item(workspace, "inspectedPictureImage")->property("source").toUrl().isEmpty());
+        QTRY_VERIFY(!item(workspace, "fixedEndCheck")->property("checked").toBool());
+        QCOMPARE(item(workspace, "fixedEndTime")->property("text").toString(), QString("0.625"));
+        QVERIFY(!item(workspace, "fixedEndTime")->isEnabled());
+        QVERIFY(!item(workspace, "snapFixedEnd")->isEnabled());
+
+        click("fixedEndCheck");
+        QTRY_VERIFY(item(workspace, "fixedEndCheck")->property("checked").toBool());
+        QVERIFY(item(workspace, "fixedEndTime")->isEnabled());
+        QCOMPARE(backend.project().pictures.at(0).fixedEndUs.value_or(-1), 625'000);
+        click("fixedEndTime");
+        QTest::keyClick(window, Qt::Key_A, Qt::ControlModifier);
+        QTest::keyClick(window, Qt::Key_2);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE(backend.project().pictures.at(0).fixedEndUs.value_or(-1), 2'000'000);
+        QTRY_VERIFY(item(workspace, "pictureCard0")->property("hasTimingConflict").toBool());
+        QTRY_COMPARE(item(workspace, "pictureTimingConflict")->property("text").toString(),
+                     QString("Fixed End is outside the Soundtrack."));
+        QVERIFY(!backend.exportReady());
+
+        backend.importSongUrls({QUrl::fromLocalFile(second)});
+        runner.completeProbe(2'500'000);
+        QTRY_VERIFY(item(workspace, "snapFixedEnd")->isEnabled());
+        QTRY_VERIFY(!item(workspace, "pictureCard0")->property("hasTimingConflict").toBool());
+        click("snapFixedEnd");
+        QTest::keyClick(window, Qt::Key_Down);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE(backend.project().pictures.at(0).fixedEndUs.value_or(-1), 1'250'000);
+        click("fixedStartCheck");
+        QTRY_COMPARE(backend.project().pictures.at(0).fixedStartUs.value_or(-1), 0);
+
+        auto *fixedDrag = item(workspace, "pictureDragHandle0");
+        const QPoint fixedOrigin = fixedDrag->mapToScene({1, 20}).toPoint();
+        const QPoint fixedDestination = fixedDrag->mapToScene({fixedDrag->width() + 8, 20}).toPoint();
+        QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, fixedOrigin);
+        QTest::mouseMove(window, fixedDestination);
+        const QString fixedId = backend.project().pictures.at(0).id;
+        QTRY_COMPARE_WITH_TIMEOUT(backend.draggedPictureId(), fixedId, 1000);
+        QVERIFY(backend.pictureDragPreview().contains(fixedId));
+        QTRY_COMPARE(backend.pictureDragPreview().value(fixedId).toMap().value("startUs").toLongLong(), 1'250'000);
+        QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, fixedDestination);
+        QTRY_COMPARE(backend.project().pictures.at(0).fixedEndUs.value_or(-1), 2'500'000);
+        QTRY_VERIFY(item(workspace, "blackZone0")->isVisible());
+        QCOMPARE(item(workspace, "blackZone0")->property("color").value<QColor>(), QColor("black"));
+
+        backend.removeSong(1);
+        backend.removeSong(0);
+        QTRY_VERIFY(!item(workspace, "fixedEndCheck")->isEnabled());
+        QVERIFY(!item(workspace, "fixedEndTime")->isEnabled());
+        QVERIFY(!item(workspace, "snapFixedEnd")->isEnabled());
+        QVERIFY(item(workspace, "fixedEndCheck")->property("checked").toBool());
+        QCOMPARE(item(workspace, "fixedEndTime")->property("text").toString(), QString("2.5"));
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);
     }

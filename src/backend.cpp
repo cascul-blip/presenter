@@ -386,6 +386,49 @@ void Backend::removePicture(const QString &pictureId) {
     savePictures(std::move(pictures));
 }
 
+void Backend::toggleFixedTime(const QString &pictureId, bool start, bool fixed) {
+    const qsizetype index = pictureIndex(pictureId);
+    if (index < 0 || m_timeline.durationUs <= 0)
+        return;
+    auto pictures = m_project.pictures;
+    auto &picture = pictures[index];
+    auto &time = start ? picture.fixedStartUs : picture.fixedEndUs;
+    if (time.has_value() == fixed)
+        return;
+
+    if (fixed) {
+        for (const auto &zone : m_timeline.zones) {
+            for (const auto &interval : zone.pictures) {
+                if (interval.pictureId == pictureId)
+                    time = start ? interval.startUs : interval.endUs;
+            }
+        }
+        if (!time)
+            return;
+    } else {
+        time.reset();
+    }
+    setErrorMessage({});
+    savePictures(std::move(pictures));
+}
+
+void Backend::setFixedTime(const QString &pictureId, bool start, qint64 timeUs) {
+    const qsizetype index = pictureIndex(pictureId);
+    if (index < 0 || m_timeline.durationUs <= 0)
+        return;
+    auto candidate = Timeline::editFixedTime(m_project.pictures, index,
+        start ? Timeline::Boundary::Start : Timeline::Boundary::End, timeUs);
+    if (candidate != m_project.pictures) {
+        setErrorMessage({});
+        savePictures(std::move(candidate));
+    }
+}
+
+void Backend::snapFixedTime(const QString &pictureId, bool start, qint64 seamUs) {
+    if (m_timeline.songSeams.contains(seamUs))
+        setFixedTime(pictureId, start, seamUs);
+}
+
 bool Backend::beginPictureDrag(const QString &pictureId) {
     if (m_pictureDrag || pictureIndex(pictureId) < 0)
         return false;
@@ -395,21 +438,45 @@ bool Backend::beginPictureDrag(const QString &pictureId) {
 }
 
 void Backend::previewPictureDrag(int slot) {
-    if (!m_pictureDrag || slot < 0 || slot > m_pictureDrag->base.size() || m_pictureDrag->slot == slot)
+    if (!m_pictureDrag || slot < 0 || slot > m_pictureDrag->base.size())
         return;
+    const auto &drag = *m_pictureDrag;
+    updatePictureDrag(Timeline::previewMove(drag.base, drag.pictureId, slot), slot);
+}
 
+void Backend::previewFixedPictureDrag(int slot, qint64 startUs, qint64 snapToleranceUs) {
+    if (!m_pictureDrag || m_timeline.durationUs <= 0 || slot < 0 || slot > m_pictureDrag->base.size())
+        return;
+    const auto &drag = *m_pictureDrag;
+    auto candidate = Timeline::previewFixedStartMove(drag.base, drag.pictureId, slot, startUs,
+                                                     m_timeline.songSeams, snapToleranceUs);
+    const qsizetype source = pictureIndex(drag.pictureId);
+    for (qsizetype target = 0; target < candidate.size(); ++target) {
+        if (candidate.at(target).id == drag.pictureId) {
+            slot = target == source ? std::clamp<qsizetype>(slot, source, source + 1)
+                                    : target > source ? target + 1 : target;
+            break;
+        }
+    }
+    updatePictureDrag(std::move(candidate), slot);
+}
+
+void Backend::updatePictureDrag(QList<ProjectStore::Picture> candidate, int slot) {
     auto &drag = *m_pictureDrag;
-    drag.candidate = Timeline::previewMove(drag.base, drag.pictureId, slot);
+    if (drag.slot == slot && drag.candidate == candidate)
+        return;
+    drag.candidate = std::move(candidate);
     drag.slot = slot;
     const auto timing = Timeline::deriveTimeline(m_project.soundtrack, drag.candidate);
     drag.preview.clear();
-    for (const auto &picture : drag.candidate)
-        drag.preview.insert(picture.id, QVariantMap{{"timed", false}});
-    for (const auto &zone : timing.zones) {
-        for (const auto &interval : zone.pictures) {
-            drag.preview.insert(interval.pictureId, QVariantMap{
-                {"timed", true}, {"startUs", interval.startUs}, {"endUs", interval.endUs}
-            });
+    if (timing.zones.isEmpty()) {
+        for (const auto &picture : drag.candidate)
+            drag.preview.insert(picture.id, pictureTiming(picture, timing, nullptr));
+    } else {
+        qsizetype index = 0;
+        for (const auto &zone : timing.zones) {
+            for (const auto &interval : zone.pictures)
+                drag.preview.insert(interval.pictureId, pictureTiming(drag.candidate.at(index++), timing, &interval));
         }
     }
     emit pictureDragChanged();
@@ -474,14 +541,42 @@ void Backend::updateTimeline() {
 
 QVariantMap Backend::pictureCard(const ProjectStore::Picture &picture, qsizetype slot,
                                  const Timeline::Interval *interval) const {
-    QVariantMap card{{"id", picture.id}, {"name", picture.name}, {"path", picture.path}, {"slot", slot},
-                     {"source", QUrl::fromLocalFile(QDir(projectFolder()).filePath(picture.path))},
-                     {"timed", interval != nullptr}};
-    if (interval) {
-        card.insert("startUs", interval->startUs);
-        card.insert("endUs", interval->endUs);
-    }
+    QVariantMap card = pictureTiming(picture, m_timeline, interval);
+    card.insert("id", picture.id);
+    card.insert("name", picture.name);
+    card.insert("path", picture.path);
+    card.insert("slot", slot);
+    card.insert("source", QUrl::fromLocalFile(QDir(projectFolder()).filePath(picture.path)));
     return card;
+}
+
+QVariantMap Backend::pictureTiming(const ProjectStore::Picture &picture, const Timeline::Derived &timing,
+                                    const Timeline::Interval *interval) const {
+    QStringList conflicts;
+    for (const auto conflict : timing.conflicts.value(picture.id)) {
+        switch (conflict) {
+        case Timeline::Conflict::StartOutOfRange:
+            conflicts << tr("Fixed Start is outside the Soundtrack.");
+            break;
+        case Timeline::Conflict::EndOutOfRange:
+            conflicts << tr("Fixed End is outside the Soundtrack.");
+            break;
+        case Timeline::Conflict::NonPositiveSpan:
+            conflicts << tr("Fixed End must be after Fixed Start.");
+            break;
+        case Timeline::Conflict::Overlap:
+            conflicts << tr("Fixed Times overlap another Picture or disagree with the Storyboard order.");
+            break;
+        }
+    }
+    return {{"timed", interval != nullptr}, {"conflicts", conflicts},
+            {"hasFixedStart", picture.fixedStartUs.has_value()}, {"hasFixedEnd", picture.fixedEndUs.has_value()},
+            {"startUs", interval ? interval->startUs : picture.fixedStartUs.value_or(0)},
+            {"endUs", interval ? interval->endUs : picture.fixedEndUs.value_or(0)}};
+}
+
+bool Backend::exportReady() const {
+    return !m_project.pictures.isEmpty() && m_timeline.durationUs > 0 && m_timeline.conflicts.isEmpty();
 }
 
 QVariantList Backend::pictures() const {
