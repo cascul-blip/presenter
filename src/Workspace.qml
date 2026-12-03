@@ -11,6 +11,7 @@ Item {
     property var selectedPictureIds: []
     property string selectionAnchorId: ""
     readonly property color conflictColor: theme.light ? "#b42318" : "#ff7373"
+    readonly property color fixedColor: theme.light ? "#15803d" : "#4ade80"
     readonly property bool editingText: {
         const focused = page.Window.activeFocusItem
         return focused !== null && focused.cursorPosition !== undefined && !focused.readOnly
@@ -194,6 +195,7 @@ Item {
                 secondaryText: page.secondaryText
                 formatTime: page.formatTime
                 conflictColor: page.conflictColor
+                fixedColor: page.fixedColor
                 selectedPictureIds: page.selectedPictureIds
                 onPictureClicked: (pictureId, modifiers) => { page.handlePictureClicked(pictureId, modifiers) }
                 onSelectionReplaced: pictureId => { page.selectSingle(pictureId) }

@@ -8,6 +8,7 @@ Rectangle {
     required property color panelColor
     required property color secondaryText
     required property color conflictColor
+    required property color fixedColor
     required property var formatTime
     required property var selectedPictureIds
     signal pictureClicked(string pictureId, int modifiers)
@@ -395,6 +396,7 @@ Rectangle {
                                         panelColor: board.panelColor
                                         secondaryText: board.secondaryText
                                         conflictColor: board.conflictColor
+                                        fixedColor: board.fixedColor
                                         formatTime: board.formatTime
                                         selected: board.selectedPictureIds.indexOf(picture.id) >= 0
                                         dragged: backend.draggedPictureIds.indexOf(picture.id) >= 0

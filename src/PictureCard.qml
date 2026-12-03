@@ -8,6 +8,7 @@ Rectangle {
     required property color panelColor
     required property color secondaryText
     required property color conflictColor
+    required property color fixedColor
     required property var formatTime
     required property bool selected
     required property bool dragged
@@ -19,6 +20,7 @@ Rectangle {
 
     readonly property var interval: backend.pictureDragPreview[picture.id] || picture
     readonly property bool hasTimingConflict: interval.conflicts.length > 0
+    readonly property bool hasFixedTime: interval.hasFixedStart || interval.hasFixedEnd
 
     objectName: "pictureCard" + picture.slot
     height: body.implicitHeight + 12
@@ -134,6 +136,7 @@ Rectangle {
         }
 
         RowLayout {
+            Layout.fillWidth: true
             spacing: 0
 
             ToolButton {
@@ -157,6 +160,18 @@ Rectangle {
                 ToolTip.text: remove.Accessible.name
                 ToolTip.visible: hovered
                 onClicked: backend.removePicture(card.picture.id)
+            }
+            Label {
+                objectName: "pictureFixed" + card.picture.slot
+                Layout.fillWidth: true
+                Layout.alignment: Qt.AlignVCenter
+                Layout.rightMargin: 4
+                visible: card.hasFixedTime
+                text: "Fixed"
+                color: card.fixedColor
+                font.pixelSize: 12
+                horizontalAlignment: Text.AlignRight
+                elide: Text.ElideRight
             }
         }
     }
