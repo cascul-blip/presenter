@@ -1,14 +1,14 @@
 #pragma once
 
+#include <QCoreApplication>
 #include <QJsonObject>
 #include <QList>
-#include <QObject>
 #include <QString>
 
 #include "timeline.h"
 
-class ProjectStore : public QObject {
-    Q_OBJECT
+class ProjectStore {
+    Q_DECLARE_TR_FUNCTIONS(ProjectStore)
 
 public:
     using Song = Timeline::Song;

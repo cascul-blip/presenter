@@ -862,11 +862,11 @@ private slots:
         const QByteArray saved = read(QDir(folder).filePath("presenter.json"));
 
         QVERIFY(backend.beginPictureDrag("b"));
-        backend.previewFixedPictureDrag(3, 10'000'000, 2'000'000);
+        backend.previewFixedPictureDrag(3, 9'000'000, 2'000'000);
         auto preview = backend.pictureDragPreview().value("b").toMap();
         QCOMPARE(preview.value("startUs").toLongLong(), 8'000'000);
         QCOMPARE(preview.value("endUs").toLongLong(), 9'000'000);
-        backend.previewFixedPictureDrag(1, 11'000'000, 2'000'000);
+        backend.previewFixedPictureDrag(1, 13'000'000, 2'000'000);
         preview = backend.pictureDragPreview().value("b").toMap();
         QCOMPARE(preview.value("startUs").toLongLong(), 12'000'000);
         QCOMPARE(preview.value("endUs").toLongLong(), 13'000'000);
@@ -883,6 +883,108 @@ private slots:
         backend.moveSong(2, 1);
         QCOMPARE(backend.songSeams().at(1).toLongLong(), 20'000'000);
         QCOMPARE(backend.project().pictures.at(2).fixedStartUs.value_or(-1), 12'000'000);
+    }
+
+    void fixedStartDragSnapsEndBoundaryToSongSeam() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString folder = dir.filePath("Slides");
+        QVERIFY(QDir().mkdir(folder));
+        ProjectStore::Project project;
+        QVERIFY(ProjectStore::create(folder, project).isEmpty());
+        project.pictures = {
+            {"a", "media/a.png", "A", {}, {}},
+            {"b", "media/b.png", "B", 2'000'000, 4'000'000},
+            {"c", "media/c.png", "C", {}, {}},
+        };
+        project.soundtrack = {
+            {"media/one.wav", "One", 8'000'000},
+            {"media/two.wav", "Two", 4'000'000},
+            {"media/three.wav", "Three", 8'000'000},
+        };
+        QVERIFY(ProjectStore::save(project).isEmpty());
+        FakeFilePicker picker;
+        QSettings settings(dir.filePath("settings.ini"), QSettings::IniFormat);
+        Backend backend(picker, settings);
+        backend.openRecentProject(folder);
+
+        QVERIFY(backend.beginPictureDrag("b"));
+        // Start at 5.5s (2.5s from seam 8s) -> end at 7.5s (0.5s from seam 8s, within 1s tolerance).
+        backend.previewFixedPictureDrag(2, 5'500'000, 1'000'000);
+        auto preview = backend.pictureDragPreview().value("b").toMap();
+        QCOMPARE(preview.value("startUs").toLongLong(), 6'000'000);
+        QCOMPARE(preview.value("endUs").toLongLong(), 8'000'000);
+
+        // Start at 9.5s (1.5s from seam 8s) -> end at 11.5s (0.5s from seam 12s): end wins as closest boundary.
+        backend.previewFixedPictureDrag(2, 9'500'000, 2'000'000);
+        preview = backend.pictureDragPreview().value("b").toMap();
+        QCOMPARE(preview.value("startUs").toLongLong(), 10'000'000);
+        QCOMPARE(preview.value("endUs").toLongLong(), 12'000'000);
+
+        // Start at 8.4s (0.4s from seam 8s) -> end at 10.4s (1.6s from seam 12s): start wins as closest boundary.
+        backend.previewFixedPictureDrag(2, 8'400'000, 2'000'000);
+        preview = backend.pictureDragPreview().value("b").toMap();
+        QCOMPARE(preview.value("startUs").toLongLong(), 8'000'000);
+        QCOMPARE(preview.value("endUs").toLongLong(), 10'000'000);
+
+        backend.commitPictureDrag();
+        QCOMPARE(backend.project().pictures.at(1).fixedStartUs.value_or(-1), 8'000'000);
+        QCOMPARE(backend.project().pictures.at(1).fixedEndUs.value_or(-1), 10'000'000);
+    }
+
+    void storyboardPlacesSongSeamsAfterContainingZonesBetweenBoundaryZonesAndAfterUnscheduledRows() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString folder = dir.filePath("Slides");
+        QVERIFY(QDir().mkdir(folder));
+        ProjectStore::Project project;
+        QVERIFY(ProjectStore::create(folder, project).isEmpty());
+        project.pictures = {
+            {"a", "media/a.png", "A", {}, {}},
+            {"b", "media/b.png", "B", {}, {}},
+        };
+        project.soundtrack = {
+            {"media/one.wav", "One", 5'000'000},
+            {"media/two.wav", "Two", 5'000'000},
+        };
+        QVERIFY(ProjectStore::save(project).isEmpty());
+        FakeFilePicker picker;
+        QSettings settings(dir.filePath("settings.ini"), QSettings::IniFormat);
+        Backend backend(picker, settings);
+        backend.openRecentProject(folder);
+
+        // Seam strictly inside a flexible zone appears after the zone, not before it.
+        QVariantList rows = backend.storyboard();
+        QCOMPARE(rows.size(), 2);
+        QCOMPARE(rows.at(0).toMap().value("kind").toString(), QString("zone"));
+        QCOMPARE(rows.at(0).toMap().value("timed").toBool(), true);
+        QCOMPARE(rows.at(0).toMap().value("startUs").toLongLong(), 0);
+        QCOMPARE(rows.at(0).toMap().value("endUs").toLongLong(), 10'000'000);
+        QCOMPARE(rows.at(1).toMap().value("kind").toString(), QString("seam"));
+        QCOMPARE(rows.at(1).toMap().value("timeUs").toLongLong(), 5'000'000);
+
+        // Seam on the boundary between two zones appears between Zone 1 and Zone 2.
+        backend.setFixedTime("b", true, 5'000'000);
+        rows = backend.storyboard();
+        QCOMPARE(rows.size(), 3);
+        QCOMPARE(rows.at(0).toMap().value("kind").toString(), QString("zone"));
+        QCOMPARE(rows.at(0).toMap().value("index").toInt(), 0);
+        QCOMPARE(rows.at(0).toMap().value("endUs").toLongLong(), 5'000'000);
+        QCOMPARE(rows.at(1).toMap().value("kind").toString(), QString("seam"));
+        QCOMPARE(rows.at(1).toMap().value("timeUs").toLongLong(), 5'000'000);
+        QCOMPARE(rows.at(2).toMap().value("kind").toString(), QString("zone"));
+        QCOMPARE(rows.at(2).toMap().value("index").toInt(), 1);
+        QCOMPARE(rows.at(2).toMap().value("startUs").toLongLong(), 5'000'000);
+
+        // Empty zones due to a timing conflict: unscheduled row appears before seam rows.
+        backend.setFixedTime("a", true, 6'000'000);
+        QVERIFY(backend.timeline().zones.isEmpty());
+        rows = backend.storyboard();
+        QCOMPARE(rows.size(), 2);
+        QCOMPARE(rows.at(0).toMap().value("kind").toString(), QString("zone"));
+        QCOMPARE(rows.at(0).toMap().value("timed").toBool(), false);
+        QCOMPARE(rows.at(1).toMap().value("kind").toString(), QString("seam"));
+        QCOMPARE(rows.at(1).toMap().value("timeUs").toLongLong(), 5'000'000);
     }
 
     void exportRequiresPicturesSoundtrackAndNoTimingConflicts() {

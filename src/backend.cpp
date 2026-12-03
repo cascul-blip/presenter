@@ -155,22 +155,28 @@ QVariantList Backend::songSeams() const {
 }
 
 void Backend::importSongs() {
+    pickImportFiles(tr("Import Songs"), {tr("Audio files"), {"*.mp3", "*.MP3", "*.wav", "*.WAV", "*.m4a", "*.M4A"}},
+                    &Backend::importSongUrls);
+}
+
+void Backend::pickImportFiles(const QString &title, const FilePicker::Filter &filter,
+                              void (Backend::*import)(const QList<QUrl> &)) {
     if (projectFolder().isEmpty())
         return;
     setErrorMessage({});
     FilePicker::Request request;
     request.mode = FilePicker::Mode::OpenFiles;
-    request.title = tr("Import Songs");
+    request.title = title;
     request.initialFolder = projectFolder();
     request.multiple = true;
-    request.filters = {{tr("Audio files"), {"*.mp3", "*.MP3", "*.wav", "*.WAV", "*.m4a", "*.M4A"}}};
-    m_filePicker.pick(request, [backend = QPointer<Backend>(this), session = m_projectSession](FilePicker::Result result) {
+    request.filters = {filter};
+    m_filePicker.pick(request, [backend = QPointer<Backend>(this), session = m_projectSession, import](FilePicker::Result result) {
         if (!backend || session != backend->m_projectSession)
             return;
         if (!result.error.isEmpty())
             backend->setErrorMessage(result.error);
         else
-            backend->importSongUrls(result.urls);
+            (backend.data()->*import)(result.urls);
     });
 }
 
@@ -266,24 +272,9 @@ void Backend::saveSoundtrack(QList<ProjectStore::Song> songs) {
 }
 
 void Backend::importPictures() {
-    if (projectFolder().isEmpty())
-        return;
-
-    setErrorMessage({});
-    FilePicker::Request request;
-    request.mode = FilePicker::Mode::OpenFiles;
-    request.title = tr("Import Pictures");
-    request.initialFolder = projectFolder();
-    request.multiple = true;
-    request.filters = {{tr("Image files"), {"*.jpeg", "*.JPEG", "*.jpg", "*.JPG", "*.png", "*.PNG"}}};
-    m_filePicker.pick(request, [backend = QPointer<Backend>(this), session = m_projectSession](FilePicker::Result result) {
-        if (!backend || session != backend->m_projectSession)
-            return;
-        if (!result.error.isEmpty())
-            backend->setErrorMessage(result.error);
-        else
-            backend->importPictureUrls(result.urls);
-    });
+    pickImportFiles(tr("Import Pictures"),
+                    {tr("Image files"), {"*.jpeg", "*.JPEG", "*.jpg", "*.JPG", "*.png", "*.PNG"}},
+                    &Backend::importPictureUrls);
 }
 
 void Backend::importPictureUrls(const QList<QUrl> &urls) {
@@ -650,16 +641,19 @@ QVariantList Backend::storyboard() const {
         }
     };
     if (m_timeline.zones.isEmpty()) {
-        appendSeams(m_timeline.durationUs);
         rows.append(QVariantMap{{"kind", "zone"}, {"timed", false}, {"pictures", cards}});
+        appendSeams(m_timeline.durationUs);
     }
     for (qsizetype index = 0; index < m_timeline.zones.size(); ++index) {
         const auto &zone = m_timeline.zones.at(index);
-        appendSeams(zone.endUs);
+        appendSeams(zone.startUs);
         rows.append(QVariantMap{{"kind", "zone"}, {"index", index}, {"timed", true},
                                {"startUs", zone.startUs}, {"endUs", zone.endUs},
                                {"pictures", cards.mid(slot, zone.pictures.size())}});
         slot += zone.pictures.size();
+        if (zone.endUs > 0)
+            appendSeams(zone.endUs - 1);
     }
+    appendSeams(m_timeline.durationUs);
     return rows;
 }

@@ -148,14 +148,35 @@ QList<Picture> previewFixedStartMove(const QList<Picture> &base, const QString &
     if (found == base.cend() || !found->fixedStartUs || slot < 0 || slot > base.size())
         return base;
     const qsizetype index = found - base.cbegin();
+    std::optional<Time> duration;
+    Time proposedEnd = 0;
+    bool hasEnd = false;
+    if (found->fixedEndUs) {
+        Time span = 0;
+        if (qSubOverflow(*found->fixedEndUs, *found->fixedStartUs, &span))
+            return base;
+        duration = span;
+        hasEnd = !qAddOverflow(time, span, &proposedEnd);
+    }
+    auto distanceBetween = [](Time a, Time b) {
+        // Unsigned subtraction gives the distance between ordered signed endpoints.
+        return quint64(std::max(a, b)) - quint64(std::min(a, b));
+    };
     std::optional<Time> snap;
     quint64 nearest = quint64(std::max<Time>(0, snapTolerance));
     for (Time seam : seams) {
-        // Unsigned subtraction gives the distance between ordered signed endpoints.
-        const quint64 distance = quint64(std::max(seam, time)) - quint64(std::min(seam, time));
-        if (distance <= nearest && (!snap || distance < nearest)) {
-            nearest = distance;
+        const quint64 startDistance = distanceBetween(seam, time);
+        if (startDistance <= nearest && (!snap || startDistance < nearest)) {
+            nearest = startDistance;
             snap = seam;
+        }
+        Time shiftedStart = 0;
+        if (hasEnd && !qSubOverflow(seam, *duration, &shiftedStart)) {
+            const quint64 endDistance = distanceBetween(seam, proposedEnd);
+            if (endDistance <= nearest && (!snap || endDistance < nearest)) {
+                nearest = endDistance;
+                snap = shiftedStart;
+            }
         }
     }
     const Time start = snap.value_or(time);

@@ -126,6 +126,8 @@ private:
     void chooseProjectFolder(bool create);
     void loadProject(const QString &folder, bool create);
     void setErrorMessage(const QString &message);
+    void pickImportFiles(const QString &title, const FilePicker::Filter &filter,
+                         void (Backend::*import)(const QList<QUrl> &));
     void probeNextSong();
     void cancelSongImports();
     void addProbedSong(const QString &source, const MediaProcessRunner::ProbeResult &result);
