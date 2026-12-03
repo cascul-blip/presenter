@@ -2902,6 +2902,122 @@ private slots:
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);
     }
+
+    void pictureCardShowsFixedIndicatorForFixedTimesConflictsAndDragPreview() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QVERIFY(QDir().mkdir(dir.filePath("media")));
+
+        QImage image(16, 9, QImage::Format_RGB32);
+        image.fill(Qt::blue);
+        for (const QString &name : {"Flex.png", "Start.png", "End.png", "Conflict.png"})
+            QVERIFY(image.save(dir.filePath("media/" + name), "PNG"));
+        QVERIFY(write(dir.filePath("media/Song1.wav"), "song1"));
+        QVERIFY(write(dir.filePath("media/Song2.wav"), "song2"));
+        QVERIFY(write(dir.filePath("presenter.json"), R"({
+            "version": 1,
+            "soundtrack": [
+                {"path": "media/Song1.wav", "name": "Song1.wav", "durationUs": 60000000},
+                {"path": "media/Song2.wav", "name": "Song2.wav", "durationUs": 60000000}
+            ],
+            "pictures": [
+                {"id": "flex", "path": "media/Flex.png", "name": "Flex.png"},
+                {"id": "start", "path": "media/Start.png", "name": "Start.png", "fixedStartUs": 20000000},
+                {"id": "end", "path": "media/End.png", "name": "End.png", "fixedEndUs": 80000000},
+                {"id": "conflict", "path": "media/Conflict.png", "name": "Conflict.png", "fixedStartUs": 130000000}
+            ]
+        })"));
+
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        QSettings settings(dir.filePath("settings.ini"), QSettings::IniFormat);
+        FakeFilePicker picker;
+        FakeMediaProcessRunner runner;
+        Backend backend(picker, settings, runner);
+        backend.openRecentProject(dir.path());
+
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        window->resize(1024, 1400);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+
+        auto *workspace = item(window->contentItem(), "workspace");
+        QVERIFY(workspace && workspace->isVisible());
+
+        auto *fixed0 = item(workspace, "pictureFixed0");
+        auto *fixed1 = item(workspace, "pictureFixed1");
+        auto *fixed2 = item(workspace, "pictureFixed2");
+        auto *fixed3 = item(workspace, "pictureFixed3");
+        QVERIFY(fixed0 && fixed1 && fixed2 && fixed3);
+
+        // Flexible Picture hides "Fixed"; Fixed Start, Fixed End, and conflicted Fixed Time all show it.
+        QVERIFY(!fixed0->isVisible());
+        QVERIFY(fixed1->isVisible());
+        QVERIFY(fixed2->isVisible());
+        QVERIFY(fixed3->isVisible());
+        QCOMPARE(fixed1->property("text").toString(), QString("Fixed"));
+        QCOMPARE(fixed2->property("text").toString(), QString("Fixed"));
+        QCOMPARE(fixed3->property("text").toString(), QString("Fixed"));
+
+        // Dark theme green is used on both normal and conflicted fixed Pictures.
+        QVERIFY(!theme.light());
+        const QColor darkGreen("#4ade80");
+        QCOMPARE(fixed1->property("color").value<QColor>(), darkGreen);
+        auto *card3 = item(workspace, "pictureCard3");
+        QVERIFY(card3 && card3->property("hasTimingConflict").toBool());
+        QCOMPARE(fixed3->property("color").value<QColor>(), darkGreen);
+
+        // Positioned in the bottom-right row next to the reuse (+) and remove (x) buttons.
+        auto *remove1 = item(workspace, "removePicture1");
+        auto *card1 = item(workspace, "pictureCard1");
+        QVERIFY(remove1 && card1);
+        QTRY_VERIFY(fixed1->width() > 0 && remove1->width() > 0);
+        const QPointF removeTopRight = remove1->mapToItem(card1, QPointF(remove1->width(), 0));
+        const QPointF fixedTopLeft = fixed1->mapToItem(card1, QPointF(0, 0));
+        const qreal removeCenterY = remove1->mapToItem(card1, QPointF(0, remove1->height() / 2.0)).y();
+        const qreal fixedCenterY = fixed1->mapToItem(card1, QPointF(0, fixed1->height() / 2.0)).y();
+        QVERIFY(fixedTopLeft.x() >= removeTopRight.x() - 1.0);
+        QVERIFY(qAbs(fixedCenterY - removeCenterY) <= 2.0);
+
+        // Live drag preview: dragging flexible Picture 0 onto Song Seam 0 shows "Fixed" before release.
+        auto *handle0 = item(workspace, "pictureDragHandle0");
+        auto *seamDrop0 = item(workspace, "songSeamDrop0");
+        QVERIFY(handle0 && seamDrop0);
+        QTRY_VERIFY(handle0->width() > 0 && handle0->height() > 0 && seamDrop0->width() > 0 && seamDrop0->height() > 0);
+        const QPoint origin = handle0->mapToScene(QPointF(handle0->width() / 2.0, 20.0)).toPoint();
+        const QPoint seamCenter = seamDrop0->mapToScene(QPointF(seamDrop0->width() / 2.0, seamDrop0->height() / 2.0)).toPoint();
+        QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, origin);
+        QTest::mouseMove(window, seamCenter);
+        QTRY_COMPARE(backend.draggedPictureId(), QString("flex"));
+        QTRY_VERIFY(seamDrop0->property("dropHighlighted").toBool());
+        QTRY_VERIFY(fixed0->isVisible());
+        backend.cancelPictureDrag();
+        QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, origin);
+        QTRY_VERIFY(!fixed0->isVisible());
+
+        // Switching to a light theme updates the indicator to the light-mode green.
+        QVERIFY(QDir().mkpath(dir.filePath("theme")));
+        QVERIFY(write(dir.filePath("theme/colors.toml"), "background = \"#fafafa\"\nforeground = \"#202020\"\n"));
+        QTRY_VERIFY(theme.light());
+        QCOMPARE(fixed1->property("color").value<QColor>(), QColor("#15803d"));
+
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+        QCoreApplication::removeTranslator(&translator);
+    }
 };
 
 QTEST_MAIN(PresenterTests)
