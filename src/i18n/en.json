@@ -1,6 +1,8 @@
 {
     "%1 (mm:ss.t)": "%1 (mm:ss.t)",
     "%1 / %2": "%1 / %2",
+    "%1 Pictures": "%1 Pictures",
+    "%1 Pictures selected": "%1 Pictures selected",
     "%1 duration": "%1 duration",
     "%1 total": "%1 total",
     "%1 – %2": "%1 – %2",
@@ -17,6 +19,7 @@
     "Choose local JPEG or PNG files to import.": "Choose local JPEG or PNG files to import.",
     "Choose local JPEG, PNG, MP3, WAV, or M4A files to import.": "Choose local JPEG, PNG, MP3, WAV, or M4A files to import.",
     "Choose local MP3, WAV, or M4A files to import.": "Choose local MP3, WAV, or M4A files to import.",
+    "Clear Selection": "Clear Selection",
     "Close": "Close",
     "Close Project": "Close Project",
     "Could not allocate an export frame.": "Could not allocate an export frame.",
@@ -79,9 +82,14 @@
     "Quit": "Quit",
     "Recent Projects": "Recent Projects",
     "Redo": "Redo",
+    "Remove": "Remove",
+    "Remove %1 Pictures": "Remove %1 Pictures",
     "Remove Picture": "Remove Picture",
+    "Remove Pictures": "Remove Pictures",
+    "Remove Selected Pictures": "Remove Selected Pictures",
     "Remove song": "Remove song",
     "Reuse Picture": "Reuse Picture",
+    "Select All Pictures": "Select All Pictures",
     "Select a Picture to inspect it.": "Select a Picture to inspect it.",
     "Snap": "Snap",
     "Snap Fixed End to Song Seam": "Snap Fixed End to Song Seam",
@@ -102,5 +110,6 @@
     "Timing unavailable": "Timing unavailable",
     "Undo": "Undo",
     "Unscheduled Pictures": "Unscheduled Pictures",
+    "You are about to remove %1 Pictures.": "You are about to remove %1 Pictures.",
     "Zone %1 · %2 – %3": "Zone %1 · %2 – %3"
 }

@@ -9,8 +9,10 @@ Rectangle {
     required property color secondaryText
     required property color conflictColor
     required property var formatTime
-    required property string selectedPictureId
-    signal pictureSelected(string pictureId)
+    required property var selectedPictureIds
+    signal pictureClicked(string pictureId, int modifiers)
+    signal selectionReplaced(string pictureId)
+    signal backgroundClicked()
 
     property var cardItems: []
     property var seamItems: []
@@ -18,18 +20,34 @@ Rectangle {
     property int insertionSide: 0
     property int highlightedSeamIndex: -1
     property int highlightedEmptyZoneIndex: -1
+    property point dragPointerPosition: Qt.point(0, 0)
+    property point dragOriginPosition: Qt.point(0, 0)
+    property var dragSourceCard: null
+    property int autoScrollVelocity: 0
 
     function clearDropTarget() {
         insertionCard = ""
         highlightedSeamIndex = -1
         highlightedEmptyZoneIndex = -1
+        autoScrollVelocity = 0
+    }
+
+    function startCardDrag(pictureId) {
+        if (selectedPictureIds.indexOf(pictureId) >= 0)
+            return backend.beginPictureDrag(selectedPictureIds)
+        if (!backend.beginPictureDrag(pictureId))
+            return false
+        selectionReplaced(pictureId)
+        return true
     }
 
     Connections {
         target: backend
         function onPictureDragChanged() {
-            if (backend.draggedPictureId === "")
+            if (backend.draggedPictureId === "") {
+                board.dragSourceCard = null
                 board.clearDropTarget()
+            }
         }
     }
 
@@ -115,6 +133,21 @@ Rectangle {
         return lastSeam
     }
 
+    function updateAutoScroll(localY) {
+        const edge = 48
+        const maxScroll = Math.max(0, scroll.contentHeight - scroll.height)
+        if (maxScroll <= 0) {
+            autoScrollVelocity = 0
+            return
+        }
+        if (localY >= 0 && localY < edge && scroll.contentY > 0)
+            autoScrollVelocity = -Math.max(4, Math.round((edge - localY) / 3))
+        else if (localY <= scroll.height && localY > scroll.height - edge && scroll.contentY < maxScroll)
+            autoScrollVelocity = Math.max(4, Math.round((localY - (scroll.height - edge)) / 3))
+        else
+            autoScrollVelocity = 0
+    }
+
     function previewDrop(position, origin, source) {
         const local = scroll.mapFromItem(null, position.x, position.y)
         if (!scroll.contains(local) || backend.draggedPictureId === "") {
@@ -122,29 +155,41 @@ Rectangle {
             return false
         }
 
-        const isFullyFlexible = !source.picture.hasFixedStart && !source.picture.hasFixedEnd
-        const isFixedStart = source.picture.hasFixedStart
+        dragPointerPosition = position
+        dragOriginPosition = origin
+        dragSourceCard = source
+        updateAutoScroll(local.y)
 
-        if ((isFullyFlexible || isFixedStart) && backend.soundtrackDurationUs > 0) {
+        const draggedIds = backend.draggedPictureIds
+        const isMultiDrag = draggedIds.length > 1
+        const leadingCard = isMultiDrag
+            ? cardItems.find(card => card && card.picture && card.picture.id === draggedIds[0])
+            : source
+        const leadingPicture = (leadingCard && leadingCard.picture) ? leadingCard.picture : source.picture
+        const isFullyFlexible = !leadingPicture.hasFixedStart && !leadingPicture.hasFixedEnd
+        const isFixedStart = leadingPicture.hasFixedStart
+        const snapSingleFixed = !isMultiDrag && isFixedStart
+
+        if ((isFullyFlexible || isFixedStart || isMultiDrag) && backend.soundtrackDurationUs > 0) {
             const targetSeam = seamAt(position)
             if (targetSeam)
-                return previewSeamDrop(targetSeam, isFixedStart)
+                return previewSeamDrop(targetSeam, snapSingleFixed)
 
             const emptyZone = blackZoneAt(position)
             if (emptyZone) {
                 insertionCard = ""
                 highlightedSeamIndex = -1
                 highlightedEmptyZoneIndex = emptyZone.zoneData.index
-                if (isFullyFlexible)
-                    backend.previewPictureDragWithFixedStart(emptyZone.zoneData.slot, emptyZone.zoneData.startUs)
-                else
+                if (snapSingleFixed)
                     previewFixedDragOnTarget(emptyZone, emptyZone.zoneData.slot, position, origin, source)
+                else
+                    backend.previewPictureDragWithFixedStart(emptyZone.zoneData.slot, emptyZone.zoneData.startUs)
                 return true
             }
 
             const trailingSeam = trailingSeamAt(position)
             if (trailingSeam)
-                return previewSeamDrop(trailingSeam, isFixedStart)
+                return previewSeamDrop(trailingSeam, snapSingleFixed)
         }
 
         highlightedSeamIndex = -1
@@ -170,14 +215,15 @@ Rectangle {
         const right = closest.mapFromItem(null, position.x, position.y).x >= closest.width / 2
         const after = right !== board.LayoutMirroring.enabled
         const slot = closest.picture.slot + (after ? 1 : 0)
+        const targetInSelection = draggedIds.indexOf(closest.picture.id) >= 0
         if (isFullyFlexible && backend.soundtrackDurationUs > 0
-            && !after && closest.picture.hasFixedStart && closest.picture.id !== source.picture.id) {
+            && !after && closest.picture.hasFixedStart && !targetInSelection) {
             backend.previewFixedStartTransferDrag(closest.picture.slot)
             insertionCard = closest.picture.id
             insertionSide = board.LayoutMirroring.enabled ? 1 : -1
             return true
         }
-        if (isFixedStart && backend.soundtrackDurationUs > 0)
+        if (!isMultiDrag && isFixedStart && backend.soundtrackDurationUs > 0)
             previewFixedDragOnTarget(closest, slot, position, origin, source)
         else
             backend.previewPictureDrag(slot)
@@ -234,6 +280,7 @@ Rectangle {
 
         Flickable {
             id: scroll
+            objectName: "storyboardScroll"
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
@@ -241,6 +288,14 @@ Rectangle {
             contentWidth: width
             boundsBehavior: Flickable.StopAtBounds
             ScrollBar.vertical: ScrollBar {}
+
+            MouseArea {
+                objectName: "storyboardBackground"
+                z: -1
+                width: scroll.width
+                height: Math.max(scroll.height, zones.height)
+                onClicked: board.backgroundClicked()
+            }
 
             Column {
                 id: zones
@@ -341,11 +396,13 @@ Rectangle {
                                         secondaryText: board.secondaryText
                                         conflictColor: board.conflictColor
                                         formatTime: board.formatTime
-                                        selected: board.selectedPictureId === picture.id
+                                        selected: board.selectedPictureIds.indexOf(picture.id) >= 0
+                                        dragged: backend.draggedPictureIds.indexOf(picture.id) >= 0
+                                        startDrag: board.startCardDrag
                                         insertionSide: board.insertionCard === picture.id
                                                        && backend.pictureInsertionSlot >= 0
                                             ? board.insertionSide : 0
-                                        onPictureSelected: pictureId => board.pictureSelected(pictureId)
+                                        onPictureClicked: (pictureId, modifiers) => board.pictureClicked(pictureId, modifiers)
                                         onDragMoved: (position, origin) => board.previewDrop(position, origin, card)
                                         onDragReleased: (position, origin) => {
                                             if (board.previewDrop(position, origin, card))
@@ -435,6 +492,47 @@ Rectangle {
                     }
                 }
             }
+        }
+    }
+
+    Timer {
+        id: autoScrollTimer
+        interval: 16
+        repeat: true
+        running: backend.draggedPictureId !== "" && board.autoScrollVelocity !== 0
+        onTriggered: {
+            const maxScroll = Math.max(0, scroll.contentHeight - scroll.height)
+            const nextY = Math.max(0, Math.min(maxScroll, scroll.contentY + board.autoScrollVelocity))
+            if (nextY !== scroll.contentY) {
+                scroll.contentY = nextY
+                if (board.dragSourceCard)
+                    board.previewDrop(board.dragPointerPosition, board.dragOriginPosition, board.dragSourceCard)
+            }
+        }
+    }
+
+    Rectangle {
+        id: multiDragBadge
+        objectName: "multiDragBadge"
+        visible: backend.draggedPictureIds.length > 1
+        z: 10
+        readonly property point localPos: board.mapFromItem(
+            null, board.dragPointerPosition.x, board.dragPointerPosition.y)
+        x: Math.max(8, Math.min(board.width - width - 8, localPos.x + 14))
+        y: Math.max(8, Math.min(board.height - height - 8, localPos.y + 14))
+        width: multiDragBadgeLabel.implicitWidth + 16
+        height: multiDragBadgeLabel.implicitHeight + 8
+        radius: theme.radius
+        color: board.panelColor
+        border.color: theme.accent
+        border.width: 1
+
+        Label {
+            id: multiDragBadgeLabel
+            objectName: "multiDragBadgeLabel"
+            anchors.centerIn: parent
+            font.weight: Font.DemiBold
+            text: qsTr("%1 Pictures").arg(backend.draggedPictureIds.length)
         }
     }
 }

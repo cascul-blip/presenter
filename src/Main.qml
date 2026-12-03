@@ -93,6 +93,7 @@ ApplicationWindow {
                 objectName: "workspace"
                 panelColor: window.panelColor
                 secondaryText: window.secondaryText
+                shortcutsEnabled: !help.opened
             }
         }
 
@@ -143,6 +144,12 @@ ApplicationWindow {
             Label { text: "Ctrl+Z" }
             Label { text: qsTr("Redo") }
             Label { text: "Ctrl+Shift+Z" }
+            Label { text: qsTr("Select All Pictures") }
+            Label { text: "Ctrl+A" }
+            Label { text: qsTr("Clear Selection") }
+            Label { text: "Escape" }
+            Label { text: qsTr("Remove Selected Pictures") }
+            Label { text: "Delete / Backspace" }
             Label { text: qsTr("Quit") }
             Label { text: "Ctrl+Q" }
             Label { text: qsTr("Keyboard Shortcuts") }

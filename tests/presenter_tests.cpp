@@ -136,7 +136,8 @@ void typeText(QQuickWindow *window, const QString &text) {
     }
 }
 
-void clickItem(QQuickWindow *window, QQuickItem *root, const QString &name) {
+void clickItem(QQuickWindow *window, QQuickItem *root, const QString &name,
+               Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
     // A delegate exists before Qt Quick positions its children.
     QSignalSpy frames(window, &QQuickWindow::frameSwapped);
     window->update();
@@ -153,7 +154,7 @@ void clickItem(QQuickWindow *window, QQuickItem *root, const QString &name) {
                                                  qMax(0.0, extent - ancestor->height())));
     }
     const QPoint center = target->mapToScene(QPointF(target->width() / 2, target->height() / 2)).toPoint();
-    QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, center);
+    QTest::mouseClick(window, Qt::LeftButton, modifiers, center);
 }
 
 #ifdef Q_OS_LINUX
@@ -1023,6 +1024,106 @@ private slots:
         QCOMPARE(Timeline::previewFixedStartTransfer(base, "p1", 6), base);
     }
 
+    void timelineBulkMoveSongSeamEmptyZoneAndFixedStartTransferPreserveInvariants() {
+        const QList<Timeline::Picture> base = {
+            {"p1", "a.png", "P1", {}, {}},
+            {"p2", "b.png", "P2", {}, {}},
+            {"p3", "c.png", "P3", {}, {}},
+            {"p4", "d.png", "P4", 10'000'000, 12'000'000},
+            {"p5", "e.png", "P5", {}, 15'000'000},
+            {"p6", "f.png", "P6", 16'000'000, {}},
+        };
+
+        // 1. Plain multi-Picture move: preserves relative timeline order regardless of input ID order,
+        // and preserves all Fixed Times untouched.
+        const auto moveForward = Timeline::previewMove(base, QStringList{"p3", "p1"}, 5);
+        QCOMPARE(moveForward.size(), 6);
+        QCOMPARE(moveForward.at(0).id, QString("p2"));
+        QCOMPARE(moveForward.at(1).id, QString("p4"));
+        QCOMPARE(moveForward.at(2).id, QString("p5"));
+        QCOMPARE(moveForward.at(3).id, QString("p1"));
+        QCOMPARE(moveForward.at(4).id, QString("p3"));
+        QCOMPARE(moveForward.at(5).id, QString("p6"));
+
+        const auto moveBackward = Timeline::previewMove(base, QStringList{"p5", "p3"}, 1);
+        QCOMPARE(moveBackward.at(0).id, QString("p1"));
+        QCOMPARE(moveBackward.at(1).id, QString("p3"));
+        QCOMPARE(moveBackward.at(2).id, QString("p5"));
+        QCOMPARE(moveBackward.at(2).fixedEndUs.value_or(-1), 15'000'000);
+        QCOMPARE(moveBackward.at(3).id, QString("p2"));
+        QCOMPARE(moveBackward.at(4).id, QString("p4"));
+        QCOMPARE(moveBackward.at(5).id, QString("p6"));
+
+        // Guards for previewMove with QStringList.
+        QCOMPARE(Timeline::previewMove(base, QStringList{}, 2), base);
+        QCOMPARE(Timeline::previewMove(base, QStringList{"missing"}, 2), base);
+        QCOMPARE(Timeline::previewMove(base, QStringList{"p1", "p2"}, -1), base);
+        QCOMPARE(Timeline::previewMove(base, QStringList{"p1", "p2"}, 7), base);
+
+        // 2. previewBulkMoveToTime:
+        // (a) All-flexible group sets Fixed Start on leading Picture and leaves trailing Pictures flexible.
+        const auto seamFlexible = Timeline::previewBulkMoveToTime(base, QStringList{"p3", "p1"}, 3, 6'000'000);
+        QCOMPARE(seamFlexible.at(0).id, QString("p2"));
+        QCOMPARE(seamFlexible.at(1).id, QString("p1"));
+        QCOMPARE(seamFlexible.at(1).fixedStartUs.value_or(-1), 6'000'000);
+        QVERIFY(!seamFlexible.at(1).fixedEndUs.has_value());
+        QCOMPARE(seamFlexible.at(2).id, QString("p3"));
+        QVERIFY(!seamFlexible.at(2).fixedStartUs.has_value());
+        QVERIFY(!seamFlexible.at(2).fixedEndUs.has_value());
+
+        // (b) Leading Picture has Fixed Start + Fixed End: snaps Fixed Start and shifts Fixed End
+        // to preserve duration, while preserving non-leading Pictures' Fixed Times or flexibility.
+        const auto seamLeadingP4 = Timeline::previewBulkMoveToTime(base, QStringList{"p5", "p4", "p6"}, 0, 4'000'000);
+        QCOMPARE(seamLeadingP4.at(0).id, QString("p4"));
+        QCOMPARE(seamLeadingP4.at(0).fixedStartUs.value_or(-1), 4'000'000);
+        QCOMPARE(seamLeadingP4.at(0).fixedEndUs.value_or(-1), 6'000'000);
+        QCOMPARE(seamLeadingP4.at(1).id, QString("p5"));
+        QVERIFY(!seamLeadingP4.at(1).fixedStartUs.has_value());
+        QCOMPARE(seamLeadingP4.at(1).fixedEndUs.value_or(-1), 15'000'000);
+        QCOMPARE(seamLeadingP4.at(2).id, QString("p6"));
+        QCOMPARE(seamLeadingP4.at(2).fixedStartUs.value_or(-1), 16'000'000);
+
+        // (c) Leading Picture has Fixed End only: plain slot reorder without setting Fixed Start.
+        const auto seamFixedEndOnly = Timeline::previewBulkMoveToTime(base, QStringList{"p5", "p6"}, 0, 3'000'000);
+        QCOMPARE(seamFixedEndOnly.at(0).id, QString("p5"));
+        QVERIFY(!seamFixedEndOnly.at(0).fixedStartUs.has_value());
+        QCOMPARE(seamFixedEndOnly.at(0).fixedEndUs.value_or(-1), 15'000'000);
+        QCOMPARE(seamFixedEndOnly.at(1).id, QString("p6"));
+        QCOMPARE(seamFixedEndOnly.at(1).fixedStartUs.value_or(-1), 16'000'000);
+
+        // 3. previewFixedStartTransfer with QStringList:
+        // Flexible leading Picture + target with Fixed Start transfers Fixed Start to leading Picture,
+        // clears Fixed Start on target (preserving target's Fixed End), and inserts group before target.
+        const auto transferred = Timeline::previewFixedStartTransfer(base, QStringList{"p2", "p1"}, 3);
+        QCOMPARE(transferred.at(0).id, QString("p3"));
+        QCOMPARE(transferred.at(1).id, QString("p1"));
+        QCOMPARE(transferred.at(1).fixedStartUs.value_or(-1), 10'000'000);
+        QVERIFY(!transferred.at(1).fixedEndUs.has_value());
+        QCOMPARE(transferred.at(2).id, QString("p2"));
+        QVERIFY(!transferred.at(2).fixedStartUs.has_value());
+        QCOMPARE(transferred.at(3).id, QString("p4"));
+        QVERIFY(!transferred.at(3).fixedStartUs.has_value());
+        QCOMPARE(transferred.at(3).fixedEndUs.value_or(-1), 12'000'000);
+
+        // Non-leading Picture's Fixed Time is preserved during Fixed Start transfer.
+        const auto transferredWithNonLeadingFixed =
+            Timeline::previewFixedStartTransfer(base, QStringList{"p1", "p5"}, 3);
+        QCOMPARE(transferredWithNonLeadingFixed.at(2).id, QString("p1"));
+        QCOMPARE(transferredWithNonLeadingFixed.at(2).fixedStartUs.value_or(-1), 10'000'000);
+        QCOMPARE(transferredWithNonLeadingFixed.at(3).id, QString("p5"));
+        QCOMPARE(transferredWithNonLeadingFixed.at(3).fixedEndUs.value_or(-1), 15'000'000);
+        QCOMPARE(transferredWithNonLeadingFixed.at(4).id, QString("p4"));
+        QVERIFY(!transferredWithNonLeadingFixed.at(4).fixedStartUs.has_value());
+
+        // Guards: target inside selection, non-flexible leading Picture, non-FixedStart target, invalid bounds.
+        QCOMPARE(Timeline::previewFixedStartTransfer(base, QStringList{"p1", "p4"}, 3), base);
+        QCOMPARE(Timeline::previewFixedStartTransfer(base, QStringList{"p4", "p5"}, 5), base);
+        QCOMPARE(Timeline::previewFixedStartTransfer(base, QStringList{"p5", "p6"}, 3), base);
+        QCOMPARE(Timeline::previewFixedStartTransfer(base, QStringList{"p1", "p2"}, 2), base);
+        QCOMPARE(Timeline::previewFixedStartTransfer(base, QStringList{"p1", "p2"}, -1), base);
+        QCOMPARE(Timeline::previewFixedStartTransfer(base, QStringList{"p1", "p2"}, 6), base);
+    }
+
     void storyboardPlacesSongSeamsInsideContainingZonesBetweenBoundaryZonesAndAfterUnscheduledRows() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
@@ -1157,6 +1258,102 @@ private slots:
         QCOMPARE(backend.project().pictures.at(1).fixedStartUs.value_or(-1), 6'000'000);
         backend.redo();
         QCOMPARE(backend.project().pictures.at(0).fixedStartUs.value_or(-1), 6'000'000);
+    }
+
+    void backendBulkDragAndBulkRemoveCommitAsSingleUndoableEdits() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString folder = dir.filePath("Slides");
+        QVERIFY(QDir().mkdir(folder));
+        ProjectStore::Project project;
+        QVERIFY(ProjectStore::create(folder, project).isEmpty());
+        project.pictures = {
+            {"p1", "media/p1.png", "P1", {}, {}},
+            {"p2", "media/p2.png", "P2", {}, {}},
+            {"p3", "media/p3.png", "P3", {}, {}},
+            {"p4", "media/p4.png", "P4", 8'000'000, 10'000'000},
+        };
+        project.soundtrack = {
+            {"media/one.wav", "One", 6'000'000},
+            {"media/two.wav", "Two", 6'000'000},
+        };
+        QVERIFY(ProjectStore::save(project).isEmpty());
+        FakeFilePicker picker;
+        QSettings settings(dir.filePath("settings.ini"), QSettings::IniFormat);
+        Backend backend(picker, settings);
+        backend.openRecentProject(folder);
+
+        // beginPictureDrag(QStringList) normalizes to timeline order and deduplicates.
+        QVERIFY(!backend.beginPictureDrag(QStringList{}));
+        QVERIFY(!backend.beginPictureDrag(QStringList{"missing"}));
+        QVERIFY(backend.beginPictureDrag(QStringList{"p3", "p1", "p3", "missing"}));
+        QCOMPARE(backend.draggedPictureIds(), QStringList({"p1", "p3"}));
+        QCOMPARE(backend.draggedPictureId(), QString("p1"));
+        QVERIFY(!backend.beginPictureDrag(QStringList{"p2"}));
+
+        // Plain move of [p1, p3] to slot 4 live-previews p1: 10..11s, p3: 11..12s.
+        backend.previewPictureDrag(4);
+        QCOMPARE(backend.pictureInsertionSlot(), 4);
+        QCOMPARE(backend.pictureDragPreview().value("p4").toMap().value("startUs").toLongLong(), 8'000'000);
+        QCOMPARE(backend.pictureDragPreview().value("p1").toMap().value("startUs").toLongLong(), 10'000'000);
+        QCOMPARE(backend.pictureDragPreview().value("p3").toMap().value("startUs").toLongLong(), 11'000'000);
+
+        // Cancel restores pre-drag state.
+        backend.cancelPictureDrag();
+        QVERIFY(backend.draggedPictureIds().isEmpty());
+        QCOMPARE(backend.draggedPictureId(), QString());
+        QCOMPARE(backend.project().pictures.at(0).id, QString("p1"));
+
+        // Bulk FixedStart transfer of [p1, p2] onto left half of p4 (slot 3).
+        QVERIFY(backend.beginPictureDrag(QStringList{"p2", "p1"}));
+        backend.previewFixedStartTransferDrag(3);
+        QCOMPARE(backend.pictureDragPreview().value("p1").toMap().value("startUs").toLongLong(), 8'000'000);
+        backend.commitPictureDrag();
+        QVERIFY(backend.draggedPictureIds().isEmpty());
+        QCOMPARE(backend.project().pictures.at(0).id, QString("p3"));
+        QCOMPARE(backend.project().pictures.at(1).id, QString("p1"));
+        QCOMPARE(backend.project().pictures.at(1).fixedStartUs.value_or(-1), 8'000'000);
+        QCOMPARE(backend.project().pictures.at(2).id, QString("p2"));
+        QCOMPARE(backend.project().pictures.at(3).id, QString("p4"));
+        QVERIFY(!backend.project().pictures.at(3).fixedStartUs.has_value());
+        QCOMPARE(backend.project().pictures.at(3).fixedEndUs.value_or(-1), 10'000'000);
+
+        // Single undo restores all Pictures and Fixed Times; redo reapplies.
+        backend.undo();
+        QCOMPARE(backend.project().pictures.at(0).id, QString("p1"));
+        QVERIFY(!backend.project().pictures.at(0).fixedStartUs.has_value());
+        QCOMPARE(backend.project().pictures.at(3).fixedStartUs.value_or(-1), 8'000'000);
+        backend.redo();
+        QCOMPARE(backend.project().pictures.at(1).id, QString("p1"));
+        QCOMPARE(backend.project().pictures.at(1).fixedStartUs.value_or(-1), 8'000'000);
+
+        // Seam drop when leading Picture already has Fixed Start: snaps leading Picture's Fixed Start to 6s.
+        QVERIFY(backend.beginPictureDrag(QStringList{"p1", "p2"}));
+        backend.previewPictureDragWithFixedStart(4, 6'000'000);
+        backend.commitPictureDrag();
+        QCOMPARE(backend.project().pictures.at(0).id, QString("p3"));
+        QCOMPARE(backend.project().pictures.at(1).id, QString("p4"));
+        QCOMPARE(backend.project().pictures.at(2).id, QString("p1"));
+        QCOMPARE(backend.project().pictures.at(2).fixedStartUs.value_or(-1), 6'000'000);
+        QCOMPARE(backend.project().pictures.at(3).id, QString("p2"));
+
+        // Bulk remove commits as a single undoable edit; missing/empty IDs are a no-op.
+        const auto beforeRemoveCount = backend.project().pictures.size();
+        backend.removePictures(QStringList{});
+        backend.removePictures(QStringList{"missing"});
+        QCOMPARE(backend.project().pictures.size(), beforeRemoveCount);
+
+        backend.removePictures(QStringList{"p4", "p1"});
+        QCOMPARE(backend.project().pictures.size(), 2);
+        QCOMPARE(backend.project().pictures.at(0).id, QString("p3"));
+        QCOMPARE(backend.project().pictures.at(1).id, QString("p2"));
+
+        backend.undo();
+        QCOMPARE(backend.project().pictures.size(), 4);
+        QCOMPARE(backend.project().pictures.at(1).id, QString("p4"));
+        QCOMPARE(backend.project().pictures.at(2).id, QString("p1"));
+        backend.redo();
+        QCOMPARE(backend.project().pictures.size(), 2);
     }
 
     void exportRequiresPicturesSoundtrackAndNoTimingConflicts() {
@@ -2433,6 +2630,274 @@ private slots:
         QCOMPARE(backend.project().pictures.at(0).fixedEndUs.value_or(-1), -1'500'000);
         QTest::keyClick(window, Qt::Key_Tab);
         QTRY_COMPARE(fixedEndTime->property("text").toString(), QString("−00:01.5"));
+
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+        QCoreApplication::removeTranslator(&translator);
+    }
+
+    void storyboardMultiSelectBulkDragAutoScrollAndConfirmedBulkRemove() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString folder = dir.filePath("Slides");
+        QVERIFY(QDir().mkdir(folder));
+
+        QImage image(16, 9, QImage::Format_RGB32);
+        QList<QUrl> pictureUrls;
+        for (int i = 0; i < 16; ++i) {
+            image.fill(QColor::fromHsv((i * 22) % 360, 200, 220));
+            const QString path = dir.filePath(QString("P%1.png").arg(i + 1, 2, 10, QChar('0')));
+            QVERIFY(image.save(path, "PNG"));
+            pictureUrls.append(QUrl::fromLocalFile(path));
+        }
+
+        const QString songOne = dir.filePath("One.wav");
+        const QString songTwo = dir.filePath("Two.wav");
+        QVERIFY(write(songOne, "one"));
+        QVERIFY(write(songTwo, "two"));
+
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        QSettings settings(dir.filePath("settings.ini"), QSettings::IniFormat);
+        FakeFilePicker picker;
+        FakeMediaProcessRunner runner;
+        Backend backend(picker, settings, runner);
+
+        picker.folder = folder;
+        backend.newProject();
+        backend.importPictureUrls(pictureUrls);
+        backend.importSongUrls({QUrl::fromLocalFile(songOne), QUrl::fromLocalFile(songTwo)});
+        QTRY_COMPARE(runner.probes.size(), 1);
+        runner.completeProbe(60'000'000);
+        QTRY_COMPARE(runner.probes.size(), 1);
+        runner.completeProbe(60'000'000);
+
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        window->resize(1024, 1200);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+
+        auto *workspace = item(window->contentItem(), "workspace");
+        QVERIFY(workspace && workspace->isVisible());
+        auto *scroll = item(workspace, "storyboardScroll");
+        QVERIFY(scroll);
+        QTRY_VERIFY(scroll->height() > 900);
+
+        auto selectedIds = [&] { return workspace->property("selectedPictureIds").toStringList(); };
+        auto idAt = [&](int slot) { return backend.project().pictures.at(slot).id; };
+
+        const QString id0 = idAt(0);
+        const QString id1 = idAt(1);
+        const QString id2 = idAt(2);
+        const QString id3 = idAt(3);
+        const QString id4 = idAt(4);
+        const QString id9 = idAt(9);
+
+        // 1. Multi-selection gestures: click, Ctrl+click, Shift+click, Ctrl+A, Escape,
+        // collapse on release of an already-selected card, and empty background click.
+        clickItem(window, workspace, "pictureDragHandle0");
+        QCOMPARE(selectedIds(), QStringList({id0}));
+        QVERIFY(item(workspace, "pictureCard0")->property("selected").toBool());
+
+        clickItem(window, workspace, "pictureDragHandle2", Qt::ControlModifier);
+        QCOMPARE(selectedIds(), QStringList({id0, id2}));
+
+        clickItem(window, workspace, "pictureDragHandle4", Qt::ShiftModifier);
+        QCOMPARE(selectedIds(), QStringList({id2, id3, id4}));
+
+        QTest::keyClick(window, Qt::Key_A, Qt::ControlModifier);
+        QCOMPARE(selectedIds().size(), 16);
+
+        QTest::keyClick(window, Qt::Key_Escape);
+        QVERIFY(selectedIds().isEmpty());
+
+        clickItem(window, workspace, "pictureDragHandle0");
+        clickItem(window, workspace, "pictureDragHandle2", Qt::ControlModifier);
+        QCOMPARE(selectedIds(), QStringList({id0, id2}));
+        clickItem(window, workspace, "pictureDragHandle2");
+        QCOMPARE(selectedIds(), QStringList({id2}));
+
+        auto *zone0 = item(workspace, "storyboardZone0");
+        QVERIFY(zone0);
+        const QPoint emptyZonePoint = zone0->mapToScene(QPointF(6.0, 6.0)).toPoint();
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, emptyZonePoint);
+        QVERIFY(selectedIds().isEmpty());
+
+        // 2. Picture Inspector multi-selection summary.
+        clickItem(window, workspace, "pictureDragHandle0");
+        clickItem(window, workspace, "pictureDragHandle2", Qt::ShiftModifier);
+        QCOMPARE(selectedIds(), QStringList({id0, id1, id2}));
+        QVERIFY(!item(workspace, "pictureInspectorDetails")->isVisible());
+        QVERIFY(item(workspace, "multiSelectionSummary")->isVisible());
+        QCOMPARE(item(workspace, "multiSelectionCount")->property("text").toString(),
+                 QString("3 Pictures selected"));
+        QCOMPARE(item(workspace, "bulkRemoveButton")->property("text").toString(),
+                 QString("Remove 3 Pictures"));
+
+        // 3. Bulk drag [P1, P2, P3] onto Song Seam 0 (60s): dimmed cards, count badge,
+        // live preview, single-edit undo/redo, and selection persistence.
+        auto *seamDrop0 = item(workspace, "songSeamDrop0");
+        QVERIFY(seamDrop0);
+        auto *handle0 = item(workspace, "pictureDragHandle0");
+        QVERIFY(handle0);
+        const QPoint dragOrigin = handle0->mapToScene(QPointF(handle0->width() / 2, 20)).toPoint();
+        const QPoint seamCenter = seamDrop0->mapToScene(QPointF(seamDrop0->width() / 2, seamDrop0->height() / 2)).toPoint();
+        QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, dragOrigin);
+        QTest::mouseMove(window, seamCenter);
+        QTRY_COMPARE(backend.draggedPictureIds(), QStringList({id0, id1, id2}));
+        QVERIFY(item(workspace, "pictureCard0")->property("dragged").toBool());
+        QVERIFY(item(workspace, "pictureCard1")->property("dragged").toBool());
+        QVERIFY(item(workspace, "pictureCard2")->property("dragged").toBool());
+        auto *badge = item(workspace, "multiDragBadge");
+        QVERIFY(badge && badge->isVisible());
+        QCOMPARE(item(workspace, "multiDragBadgeLabel")->property("text").toString(), QString("3 Pictures"));
+        QTRY_VERIFY(seamDrop0->property("dropHighlighted").toBool());
+
+        QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, seamCenter);
+        QTRY_VERIFY(backend.draggedPictureIds().isEmpty());
+        QCOMPARE(idAt(5), id0);
+        QCOMPARE(backend.project().pictures.at(5).fixedStartUs.value_or(-1), 60'000'000);
+        QCOMPARE(idAt(6), id1);
+        QVERIFY(!backend.project().pictures.at(6).fixedStartUs.has_value());
+        QCOMPARE(idAt(7), id2);
+        QVERIFY(!backend.project().pictures.at(7).fixedStartUs.has_value());
+        QCOMPARE(selectedIds(), QStringList({id0, id1, id2}));
+
+        clickItem(window, workspace, "undoButton");
+        QTRY_COMPARE(idAt(0), id0);
+        QVERIFY(!backend.project().pictures.at(0).fixedStartUs.has_value());
+        QCOMPARE(selectedIds(), QStringList({id0, id1, id2}));
+
+        clickItem(window, workspace, "redoButton");
+        QTRY_COMPARE(idAt(5), id0);
+        QCOMPARE(backend.project().pictures.at(5).fixedStartUs.value_or(-1), 60'000'000);
+
+        clickItem(window, workspace, "undoButton");
+        QTRY_COMPARE(idAt(0), id0);
+
+        // 4. Dragging an unselected Picture (P10) replaces selection and drags only that Picture.
+        auto *handle9 = item(workspace, "pictureDragHandle9");
+        auto *seamNow = item(workspace, "songSeamDrop0");
+        QVERIFY(handle9 && seamNow);
+        const QPoint origin9 = handle9->mapToScene(QPointF(handle9->width() / 2, 20)).toPoint();
+        const QPoint seamTarget = seamNow->mapToScene(
+            QPointF(seamNow->width() / 2, seamNow->height() / 2)).toPoint();
+        QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, origin9);
+        QTest::mouseMove(window, seamTarget);
+        QTRY_COMPARE(backend.draggedPictureIds(), QStringList({id9}));
+        QCOMPARE(selectedIds(), QStringList({id9}));
+        QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, seamTarget);
+        QTRY_VERIFY(backend.draggedPictureIds().isEmpty());
+        const int fixedSlot = backend.project().pictures.indexOf(
+            *std::find_if(backend.project().pictures.cbegin(), backend.project().pictures.cend(),
+                          [&](const auto &p) { return p.id == id9; }));
+        QVERIFY(fixedSlot >= 2);
+        QCOMPARE(backend.project().pictures.at(fixedSlot).fixedStartUs.value_or(-1), 60'000'000);
+
+        // 5. Bulk drag [P1, P2] onto left half of unselected Fixed Start Picture (id9):
+        // transfers Fixed Start to leading P1 and inserts [P1, P2] before id9.
+        clickItem(window, workspace, "pictureDragHandle0");
+        clickItem(window, workspace, "pictureDragHandle1", Qt::ShiftModifier);
+        QCOMPARE(selectedIds(), QStringList({id0, id1}));
+        auto *targetFixedCard = item(workspace, QString("pictureCard%1").arg(fixedSlot));
+        QVERIFY(targetFixedCard);
+        const QPoint drag0Origin = item(workspace, "pictureDragHandle0")->mapToScene(QPointF(20, 20)).toPoint();
+        const QPoint leftHalfTarget = targetFixedCard->mapToScene(QPointF(10, 20)).toPoint();
+        QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, drag0Origin);
+        QTest::mouseMove(window, leftHalfTarget);
+        QTRY_COMPARE(backend.draggedPictureIds(), QStringList({id0, id1}));
+        QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, leftHalfTarget);
+        QTRY_VERIFY(backend.draggedPictureIds().isEmpty());
+        const int p1NewSlot = fixedSlot - 2;
+        QCOMPARE(idAt(p1NewSlot), id0);
+        QCOMPARE(backend.project().pictures.at(p1NewSlot).fixedStartUs.value_or(-1), 60'000'000);
+        QCOMPARE(idAt(p1NewSlot + 1), id1);
+        QCOMPARE(idAt(p1NewSlot + 2), id9);
+        QVERIFY(!backend.project().pictures.at(p1NewSlot + 2).fixedStartUs.has_value());
+
+        // 5b. Bulk drag with Fixed-End-only leading Picture onto Song Seam highlights seam
+        // and performs plain slot reorder without setting Fixed Start.
+        const QString fixedEndLeadId = idAt(0);
+        backend.setFixedTime(fixedEndLeadId, false, 20'000'000);
+        clickItem(window, workspace, "pictureDragHandle0");
+        clickItem(window, workspace, "pictureDragHandle1", Qt::ShiftModifier);
+        auto *seamForFixedEnd = item(workspace, "songSeamDrop0");
+        auto *handleFixedEnd = item(workspace, "pictureDragHandle0");
+        QVERIFY(seamForFixedEnd && handleFixedEnd);
+        const QPoint fixedEndOrigin = handleFixedEnd->mapToScene(QPointF(20, 20)).toPoint();
+        const QPoint fixedEndSeamCenter = seamForFixedEnd->mapToScene(
+            QPointF(seamForFixedEnd->width() / 2, seamForFixedEnd->height() / 2)).toPoint();
+        QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, fixedEndOrigin);
+        QTest::mouseMove(window, fixedEndSeamCenter);
+        QTRY_VERIFY(seamForFixedEnd->property("dropHighlighted").toBool());
+        QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, fixedEndSeamCenter);
+        QTRY_VERIFY(backend.draggedPictureIds().isEmpty());
+        const int movedFixedEndSlot = backend.project().pictures.indexOf(
+            *std::find_if(backend.project().pictures.cbegin(), backend.project().pictures.cend(),
+                          [&](const auto &p) { return p.id == fixedEndLeadId; }));
+        QVERIFY(movedFixedEndSlot > 0);
+        QVERIFY(!backend.project().pictures.at(movedFixedEndSlot).fixedStartUs.has_value());
+        QCOMPARE(backend.project().pictures.at(movedFixedEndSlot).fixedEndUs.value_or(-1), 20'000'000);
+        backend.undo();
+        backend.undo();
+
+        // 6. Edge auto-scroll when dragging near the bottom edge of storyboardScroll.
+        window->resize(1024, 480);
+        QTRY_VERIFY(scroll->height() < 400 && scroll->property("contentHeight").toReal() > scroll->height() + 40);
+        scroll->setProperty("contentY", 0.0);
+        auto *scrollHandle0 = item(workspace, "pictureDragHandle0");
+        const QPoint scrollDragOrigin = scrollHandle0->mapToScene(QPointF(20, 20)).toPoint();
+        const QPoint bottomEdge = scroll->mapToScene(QPointF(scroll->width() / 2, scroll->height() - 10)).toPoint();
+        QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, scrollDragOrigin);
+        QTest::mouseMove(window, bottomEdge);
+        QTRY_VERIFY_WITH_TIMEOUT(scroll->property("contentY").toReal() > 10.0, 2000);
+        QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, bottomEdge);
+        QTRY_VERIFY(backend.draggedPictureIds().isEmpty());
+
+        window->resize(1024, 1200);
+        QTRY_VERIFY(scroll->height() > 900);
+
+        // 7. Confirmed bulk Remove (2+ selected) vs immediate single-Picture Remove.
+        clickItem(window, workspace, "pictureDragHandle0");
+        clickItem(window, workspace, "pictureDragHandle2", Qt::ShiftModifier);
+        const int countBeforeRemove = backend.project().pictures.size();
+        QTest::keyClick(window, Qt::Key_Delete);
+        auto *bulkDialog = window->findChild<QObject *>("bulkRemoveDialog");
+        QVERIFY(bulkDialog);
+        QTRY_VERIFY(bulkDialog->property("opened").toBool());
+        QCOMPARE(item(workspace->window()->contentItem(), "bulkRemoveMessage")->property("text").toString(),
+                 QString("You are about to remove 3 Pictures."));
+        clickItem(window, window->contentItem(), "cancelBulkRemove");
+        QTRY_VERIFY(!bulkDialog->property("visible").toBool());
+        QCOMPARE(backend.project().pictures.size(), countBeforeRemove);
+
+        clickItem(window, workspace, "bulkRemoveButton");
+        QTRY_VERIFY(bulkDialog->property("opened").toBool());
+        clickItem(window, window->contentItem(), "confirmBulkRemove");
+        QTRY_VERIFY(!bulkDialog->property("visible").toBool());
+        QCOMPARE(backend.project().pictures.size(), countBeforeRemove - 3);
+        QVERIFY(selectedIds().isEmpty());
+
+        clickItem(window, workspace, "undoButton");
+        QTRY_COMPARE(backend.project().pictures.size(), countBeforeRemove);
+
+        clickItem(window, workspace, "pictureDragHandle0");
+        QTest::keyClick(window, Qt::Key_Delete);
+        QVERIFY(!bulkDialog->property("opened").toBool());
+        QCOMPARE(backend.project().pictures.size(), countBeforeRemove - 1);
 
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);

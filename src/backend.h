@@ -35,6 +35,7 @@ class Backend : public QObject {
     Q_PROPERTY(int pictureInsertionSlot READ pictureInsertionSlot NOTIFY pictureDragChanged)
     Q_PROPERTY(QVariantMap pictureDragPreview READ pictureDragPreview NOTIFY pictureDragChanged)
     Q_PROPERTY(QString draggedPictureId READ draggedPictureId NOTIFY pictureDragChanged)
+    Q_PROPERTY(QStringList draggedPictureIds READ draggedPictureIds NOTIFY pictureDragChanged)
     Q_PROPERTY(qint64 previewPositionUs READ previewPositionUs NOTIFY previewPositionChanged)
     Q_PROPERTY(QUrl previewPictureUrl READ previewPictureUrl NOTIFY previewPictureChanged)
     Q_PROPERTY(bool previewPlaying READ previewPlaying NOTIFY previewPlayingChanged)
@@ -70,7 +71,10 @@ public:
     bool exportError() const { return m_exportError; }
     int pictureInsertionSlot() const { return m_pictureDrag ? m_pictureDrag->slot : -1; }
     QVariantMap pictureDragPreview() const { return m_pictureDrag ? m_pictureDrag->preview : QVariantMap{}; }
-    QString draggedPictureId() const { return m_pictureDrag ? m_pictureDrag->pictureId : QString{}; }
+    QString draggedPictureId() const {
+        return m_pictureDrag && !m_pictureDrag->pictureIds.isEmpty() ? m_pictureDrag->pictureIds.first() : QString{};
+    }
+    QStringList draggedPictureIds() const { return m_pictureDrag ? m_pictureDrag->pictureIds : QStringList{}; }
 
     qint64 previewPositionUs() const { return m_preview.positionUs(); }
     QUrl previewPictureUrl() const;
@@ -98,10 +102,12 @@ public:
     Q_INVOKABLE void importMediaUrls(const QList<QUrl> &urls);
     Q_INVOKABLE void reusePicture(const QString &pictureId);
     Q_INVOKABLE void removePicture(const QString &pictureId);
+    Q_INVOKABLE void removePictures(const QStringList &pictureIds);
     Q_INVOKABLE void toggleFixedTime(const QString &pictureId, bool start, bool fixed);
     Q_INVOKABLE void setFixedTime(const QString &pictureId, bool start, qint64 timeUs);
     Q_INVOKABLE void snapFixedTime(const QString &pictureId, bool start, qint64 seamUs);
     Q_INVOKABLE bool beginPictureDrag(const QString &pictureId);
+    Q_INVOKABLE bool beginPictureDrag(const QStringList &pictureIds);
     Q_INVOKABLE void previewPictureDrag(int slot);
     Q_INVOKABLE void previewPictureDragWithFixedStart(int slot, qint64 fixedStartUs);
     Q_INVOKABLE void previewFixedPictureDrag(int slot, qint64 startUs, qint64 snapToleranceUs);
@@ -156,7 +162,7 @@ private:
     Timeline::Derived m_timeline;
     PreviewPlayback m_preview;
     struct PictureDrag {
-        QString pictureId;
+        QStringList pictureIds;
         QList<ProjectStore::Picture> base;
         QList<ProjectStore::Picture> candidate;
         int slot = -1;

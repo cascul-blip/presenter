@@ -7,12 +7,114 @@ Item {
     id: page
     required property color panelColor
     required property color secondaryText
-    property string selectedPictureId: ""
+    property bool shortcutsEnabled: true
+    property var selectedPictureIds: []
+    property string selectionAnchorId: ""
     readonly property color conflictColor: theme.light ? "#b42318" : "#ff7373"
+    readonly property bool editingText: {
+        const focused = page.Window.activeFocusItem
+        return focused !== null && focused.cursorPosition !== undefined && !focused.readOnly
+    }
+
+    function orderedPictureIds() {
+        return backend.pictures.map(card => card.id)
+    }
+
+    function selectSingle(pictureId) {
+        selectedPictureIds = pictureId ? [pictureId] : []
+        selectionAnchorId = pictureId || ""
+    }
+
+    function toggleSelection(pictureId) {
+        const next = selectedPictureIds.slice()
+        const index = next.indexOf(pictureId)
+        if (index >= 0)
+            next.splice(index, 1)
+        else
+            next.push(pictureId)
+        const order = orderedPictureIds()
+        selectedPictureIds = order.filter(id => next.includes(id))
+        selectionAnchorId = pictureId
+    }
+
+    function selectRange(pictureId) {
+        const order = orderedPictureIds()
+        const anchorIndex = order.indexOf(selectionAnchorId)
+        const targetIndex = order.indexOf(pictureId)
+        if (targetIndex < 0)
+            return
+        if (anchorIndex < 0) {
+            selectSingle(pictureId)
+            return
+        }
+        const from = Math.min(anchorIndex, targetIndex)
+        const to = Math.max(anchorIndex, targetIndex)
+        selectedPictureIds = order.slice(from, to + 1)
+    }
+
+    function handlePictureClicked(pictureId, modifiers) {
+        if (modifiers & Qt.ShiftModifier)
+            selectRange(pictureId)
+        else if (modifiers & Qt.ControlModifier)
+            toggleSelection(pictureId)
+        else
+            selectSingle(pictureId)
+    }
+
+    function selectAllPictures() {
+        const order = orderedPictureIds()
+        selectedPictureIds = order
+        selectionAnchorId = order.length > 0 ? order[0] : ""
+    }
+
+    function clearSelection() {
+        selectedPictureIds = []
+        selectionAnchorId = ""
+    }
+
+    function pruneSelection() {
+        const existing = new Set(orderedPictureIds())
+        selectedPictureIds = selectedPictureIds.filter(id => existing.has(id))
+        if (!existing.has(selectionAnchorId))
+            selectionAnchorId = selectedPictureIds.length > 0 ? selectedPictureIds[0] : ""
+    }
+
+    function requestRemoveSelected() {
+        if (selectedPictureIds.length === 0 || backend.draggedPictureIds.length > 0)
+            return
+        if (selectedPictureIds.length === 1) {
+            const id = selectedPictureIds[0]
+            clearSelection()
+            backend.removePicture(id)
+            return
+        }
+        bulkRemoveDialog.count = selectedPictureIds.length
+        bulkRemoveDialog.open()
+    }
 
     Connections {
         target: backend
-        function onProjectChanged() { page.selectedPictureId = "" }
+        function onProjectChanged() { page.clearSelection() }
+        function onTimelineChanged() { page.pruneSelection() }
+    }
+
+    Shortcut {
+        sequence: "Ctrl+A"
+        enabled: page.shortcutsEnabled && !bulkRemoveDialog.opened && !page.editingText
+            && backend.draggedPictureIds.length === 0 && backend.pictures.length > 0
+        onActivated: page.selectAllPictures()
+    }
+    Shortcut {
+        sequence: "Escape"
+        enabled: page.shortcutsEnabled && !bulkRemoveDialog.opened
+            && backend.draggedPictureIds.length === 0 && page.selectedPictureIds.length > 0
+        onActivated: page.clearSelection()
+    }
+    Shortcut {
+        sequences: ["Delete", "Backspace"]
+        enabled: page.shortcutsEnabled && !bulkRemoveDialog.opened && !page.editingText
+            && backend.draggedPictureIds.length === 0 && page.selectedPictureIds.length > 0
+        onActivated: page.requestRemoveSelected()
     }
 
     function formatTime(microseconds, showTenths) {
@@ -92,8 +194,10 @@ Item {
                 secondaryText: page.secondaryText
                 formatTime: page.formatTime
                 conflictColor: page.conflictColor
-                selectedPictureId: page.selectedPictureId
-                onPictureSelected: pictureId => { page.selectedPictureId = pictureId }
+                selectedPictureIds: page.selectedPictureIds
+                onPictureClicked: (pictureId, modifiers) => { page.handlePictureClicked(pictureId, modifiers) }
+                onSelectionReplaced: pictureId => { page.selectSingle(pictureId) }
+                onBackgroundClicked: { page.clearSelection() }
             }
 
             ColumnLayout {
@@ -113,12 +217,14 @@ Item {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     Layout.minimumHeight: 88
-                    Layout.preferredHeight: picture ? 205 : 110
+                    Layout.preferredHeight: page.selectedPictureIds.length === 1 ? 205
+                        : (page.selectedPictureIds.length > 1 ? 140 : 110)
                     panelColor: page.panelColor
                     secondaryText: page.secondaryText
                     conflictColor: page.conflictColor
                     formatTime: page.formatTime
-                    selectedPictureId: page.selectedPictureId
+                    selectedPictureIds: page.selectedPictureIds
+                    onRemoveSelectedRequested: page.requestRemoveSelected()
                 }
                 Rectangle {
                     Layout.fillWidth: true
@@ -237,6 +343,49 @@ Item {
                     }
                 }
             }
+        }
+    }
+
+    Dialog {
+        id: bulkRemoveDialog
+        objectName: "bulkRemoveDialog"
+        property int count: 0
+        anchors.centerIn: Overlay.overlay
+        width: Math.min(400, page.width - 48)
+        title: qsTr("Remove Pictures")
+        modal: true
+        focus: true
+        Material.roundedScale: theme.radius
+        background: Rectangle {
+            color: page.panelColor
+            border.color: theme.colors.selection
+            radius: theme.radius
+        }
+        contentItem: Label {
+            objectName: "bulkRemoveMessage"
+            text: qsTr("You are about to remove %1 Pictures.").arg(bulkRemoveDialog.count)
+            wrapMode: Text.Wrap
+        }
+        footer: DialogButtonBox {
+            LayoutMirroring.enabled: translator.rightToLeft
+            LayoutMirroring.childrenInherit: true
+            Button {
+                objectName: "cancelBulkRemove"
+                text: qsTr("Cancel")
+                DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
+                Material.roundedScale: theme.radius
+            }
+            Button {
+                objectName: "confirmBulkRemove"
+                text: qsTr("Remove")
+                DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole
+                Material.roundedScale: theme.radius
+            }
+        }
+        onAccepted: {
+            const ids = page.selectedPictureIds.slice()
+            page.clearSelection()
+            backend.removePictures(ids)
         }
     }
 }
