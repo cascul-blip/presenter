@@ -1,0 +1,659 @@
+#include "backend.h"
+
+#include <QDir>
+#include <QFileInfo>
+#include <QImageReader>
+#include <QPointer>
+#include <QSettings>
+#include <QUuid>
+
+#include <algorithm>
+#include <limits>
+#include <utility>
+
+namespace {
+constexpr auto recentProjectsKey = "recentProjects";
+constexpr qsizetype maxRecentProjects = 10;
+
+bool supportedPicture(const QString &path) {
+    const QString extension = QFileInfo(path).suffix().toLower();
+    return extension == "jpg" || extension == "jpeg" || extension == "png";
+}
+
+QString newPictureId() {
+    return QUuid::createUuid().toString(QUuid::WithoutBraces);
+}
+
+bool supportedSong(const QString &path) {
+    const QString extension = QFileInfo(path).suffix().toLower();
+    return extension == "mp3" || extension == "wav" || extension == "m4a";
+}
+}
+
+Backend::Backend(FilePicker &filePicker, QSettings &settings, QObject *parent)
+    : QObject(parent), m_filePicker(filePicker), m_settings(settings),
+      m_recentProjects(settings.value(recentProjectsKey).toStringList()) {
+    connect(&m_preview, &PreviewPlayback::positionChanged, this, [this] {
+        emit previewPositionChanged();
+        emit previewPictureChanged();
+    });
+    connect(&m_preview, &PreviewPlayback::playingChanged, this, &Backend::previewPlayingChanged);
+    connect(&m_preview, &PreviewPlayback::playbackError, this, &Backend::setErrorMessage);
+}
+
+Backend::Backend(FilePicker &filePicker, QSettings &settings, MediaProcessRunner &mediaRunner, QObject *parent)
+    : Backend(filePicker, settings, parent) {
+    m_mediaRunner = &mediaRunner;
+}
+
+Backend::~Backend() {
+    delete std::exchange(m_songImportContext, nullptr);
+}
+
+QString Backend::projectName() const {
+    if (m_project.folder.isEmpty())
+        return {};
+    const QString name = QDir(m_project.folder).dirName();
+    return name.isEmpty() ? m_project.folder : name;
+}
+
+void Backend::newProject() {
+    chooseProjectFolder(true);
+}
+
+void Backend::openProject() {
+    chooseProjectFolder(false);
+}
+
+void Backend::openRecentProject(const QString &folder) {
+    loadProject(folder, false);
+}
+
+void Backend::closeProject() {
+    setErrorMessage({});
+    if (m_project.folder.isEmpty())
+        return;
+    ++m_projectSession;
+    cancelSongImports();
+    m_project = {};
+    resetHistory();
+    updateTimeline();
+    emit projectChanged();
+    emit soundtrackChanged();
+    emit historyChanged();
+}
+
+void Backend::chooseProjectFolder(bool create) {
+    setErrorMessage({});
+    FilePicker::Request request;
+    request.title = create ? tr("Choose a folder for the New Project") : tr("Open Project Folder");
+    m_filePicker.pick(request, [backend = QPointer<Backend>(this), create](FilePicker::Result result) {
+        if (!backend)
+            return;
+        if (!result.error.isEmpty()) {
+            backend->setErrorMessage(result.error);
+        } else if (!result.urls.isEmpty()) {
+            const QUrl url = result.urls.first();
+            if (url.isLocalFile())
+                backend->loadProject(url.toLocalFile(), create);
+            else
+                backend->setErrorMessage(tr("Choose a local folder for the Project."));
+        }
+    });
+}
+
+void Backend::loadProject(const QString &folder, bool create) {
+    ProjectStore::Project project;
+    const QString error = create ? ProjectStore::create(folder, project) : ProjectStore::open(folder, project);
+    setErrorMessage(error);
+    if (!error.isEmpty())
+        return;
+
+    ++m_projectSession;
+    cancelSongImports();
+    m_project = std::move(project);
+    resetHistory();
+    updateTimeline();
+    const QStringList previous = m_recentProjects;
+    m_recentProjects.removeAll(m_project.folder);
+    m_recentProjects.prepend(m_project.folder);
+    if (m_recentProjects.size() > maxRecentProjects)
+        m_recentProjects.resize(maxRecentProjects);
+    if (previous != m_recentProjects) {
+        m_settings.setValue(recentProjectsKey, m_recentProjects);
+        m_settings.sync();
+        emit recentProjectsChanged();
+    }
+    emit projectChanged();
+    emit soundtrackChanged();
+    emit historyChanged();
+}
+
+void Backend::setErrorMessage(const QString &message) {
+    if (m_errorMessage == message)
+        return;
+    m_errorMessage = message;
+    emit errorMessageChanged();
+}
+
+QVariantList Backend::soundtrack() const {
+    QVariantList result;
+    for (const ProjectStore::Song &song : m_project.soundtrack)
+        result.append(QVariantMap{{"name", song.name}, {"path", song.path}, {"durationUs", song.durationUs}});
+    return result;
+}
+
+qint64 Backend::soundtrackDurationUs() const {
+    return m_timeline.durationUs;
+}
+
+QVariantList Backend::songSeams() const {
+    QVariantList seams;
+    for (Timeline::Time position : m_timeline.songSeams)
+        seams.append(position);
+    return seams;
+}
+
+void Backend::importSongs() {
+    pickImportFiles(tr("Import Songs"), {tr("Audio files"), {"*.mp3", "*.MP3", "*.wav", "*.WAV", "*.m4a", "*.M4A"}},
+                    &Backend::importSongUrls);
+}
+
+void Backend::pickImportFiles(const QString &title, const FilePicker::Filter &filter,
+                              void (Backend::*import)(const QList<QUrl> &)) {
+    if (projectFolder().isEmpty())
+        return;
+    setErrorMessage({});
+    FilePicker::Request request;
+    request.mode = FilePicker::Mode::OpenFiles;
+    request.title = title;
+    request.initialFolder = projectFolder();
+    request.multiple = true;
+    request.filters = {filter};
+    m_filePicker.pick(request, [backend = QPointer<Backend>(this), session = m_projectSession, import](FilePicker::Result result) {
+        if (!backend || session != backend->m_projectSession)
+            return;
+        if (!result.error.isEmpty())
+            backend->setErrorMessage(result.error);
+        else
+            (backend.data()->*import)(result.urls);
+    });
+}
+
+void Backend::importSongUrls(const QList<QUrl> &urls) {
+    if (projectFolder().isEmpty() || urls.isEmpty())
+        return;
+    setErrorMessage({});
+    for (const QUrl &url : urls) {
+        const QFileInfo source(url.toLocalFile());
+        if (!url.isLocalFile() || !source.isFile() || !supportedSong(source.fileName())) {
+            setErrorMessage(tr("Choose local MP3, WAV, or M4A files to import."));
+            continue;
+        }
+        m_pendingSongs.append(source.absoluteFilePath());
+    }
+    if (!m_songImportContext && !m_pendingSongs.isEmpty()) {
+        m_songImportContext = new QObject(this);
+        emit importingSongsChanged();
+        probeNextSong();
+    }
+}
+
+void Backend::probeNextSong() {
+    if (m_pendingSongs.isEmpty()) {
+        cancelSongImports();
+        return;
+    }
+
+    const QString source = m_pendingSongs.takeFirst();
+    const QPointer<QObject> context(m_songImportContext);
+    m_mediaRunner->probeAudio(source, context,
+                              [backend = QPointer<Backend>(this), context, source](MediaProcessRunner::ProbeResult result) {
+        if (!backend || !context || backend->m_songImportContext != context)
+            return;
+        backend->addProbedSong(source, result);
+        // Saving a song can emit signals that close or replace the Project.
+        if (backend && backend->m_songImportContext == context)
+            backend->probeNextSong();
+    });
+}
+
+void Backend::cancelSongImports() {
+    m_pendingSongs.clear();
+    if (QObject *context = std::exchange(m_songImportContext, nullptr)) {
+        context->deleteLater();
+        emit importingSongsChanged();
+    }
+}
+
+void Backend::addProbedSong(const QString &source, const MediaProcessRunner::ProbeResult &result) {
+    if (!result.error.isEmpty()) {
+        setErrorMessage(result.error);
+        return;
+    }
+    if (result.durationUs <= 0 || result.durationUs > std::numeric_limits<qint64>::max() - soundtrackDurationUs()) {
+        setErrorMessage(tr("Could not read the audio duration of %1.").arg(QFileInfo(source).fileName()));
+        return;
+    }
+
+    QString path;
+    const QString error = ProjectStore::copyMedia(m_project, source, path);
+    if (!error.isEmpty()) {
+        setErrorMessage(error);
+        return;
+    }
+    auto songs = m_project.soundtrack;
+    songs.append({path, QFileInfo(source).fileName(), result.durationUs});
+    saveSoundtrack(std::move(songs));
+}
+
+void Backend::moveSong(int from, int to) {
+    auto songs = m_project.soundtrack;
+    if (from < 0 || from >= songs.size() || to < 0 || to >= songs.size() || from == to)
+        return;
+    setErrorMessage({});
+    songs.move(from, to);
+    saveSoundtrack(std::move(songs));
+}
+
+void Backend::removeSong(int index) {
+    auto songs = m_project.soundtrack;
+    if (index < 0 || index >= songs.size())
+        return;
+    setErrorMessage({});
+    songs.removeAt(index);
+    saveSoundtrack(std::move(songs));
+}
+
+void Backend::saveSoundtrack(QList<ProjectStore::Song> songs) {
+    auto next = m_project;
+    next.soundtrack = std::move(songs);
+    commitEdit(std::move(next));
+}
+
+void Backend::importPictures() {
+    pickImportFiles(tr("Import Pictures"),
+                    {tr("Image files"), {"*.jpeg", "*.JPEG", "*.jpg", "*.JPG", "*.png", "*.PNG"}},
+                    &Backend::importPictureUrls);
+}
+
+void Backend::importPictureUrls(const QList<QUrl> &urls) {
+    if (projectFolder().isEmpty() || urls.isEmpty())
+        return;
+
+    auto pictures = m_project.pictures;
+    QString error;
+    for (const QUrl &url : urls) {
+        const QFileInfo source(url.toLocalFile());
+        if (!url.isLocalFile() || !source.isFile() || !supportedPicture(source.fileName())) {
+            error = tr("Choose local JPEG or PNG files to import.");
+            continue;
+        }
+        QImageReader reader(source.filePath());
+        reader.setDecideFormatFromContent(true);
+        if (!reader.canRead() || (reader.format() != "jpeg" && reader.format() != "png")) {
+            error = tr("Could not read the image %1.").arg(source.fileName());
+            continue;
+        }
+
+        // A Project's own media can be used again, including after removing its last Picture.
+        const QDir folder(projectFolder());
+        const QString relative = folder.relativeFilePath(source.canonicalFilePath());
+        const bool ownsMedia = relative.startsWith("media/") && ProjectStore::normalizeMediaPath(relative) == relative
+            && !QFileInfo(folder.filePath("media")).isSymLink();
+        QString path = ownsMedia ? relative : QString();
+        if (!ownsMedia) {
+            const QString copyError = ProjectStore::copyMedia(m_project, source.absoluteFilePath(), path);
+            if (!copyError.isEmpty()) {
+                error = copyError;
+                continue;
+            }
+        }
+        pictures.append({newPictureId(), path, source.fileName(), {}, {}});
+    }
+
+    setErrorMessage(error);
+    if (pictures.size() != m_project.pictures.size())
+        savePictures(std::move(pictures));
+}
+
+void Backend::importMediaUrls(const QList<QUrl> &urls) {
+    if (projectFolder().isEmpty() || urls.isEmpty())
+        return;
+
+    setErrorMessage({});
+    QList<QUrl> pictures, songs;
+    bool unsupported = false;
+    for (const QUrl &url : urls) {
+        if (supportedPicture(url.path()))
+            pictures.append(url);
+        else if (supportedSong(url.path()))
+            songs.append(url);
+        else
+            unsupported = true;
+    }
+    importSongUrls(songs);
+    const QString songError = errorMessage();
+    importPictureUrls(pictures);
+    if (errorMessage().isEmpty()) {
+        if (!songError.isEmpty())
+            setErrorMessage(songError);
+        else if (unsupported)
+            setErrorMessage(tr("Choose local JPEG, PNG, MP3, WAV, or M4A files to import."));
+    }
+}
+
+qsizetype Backend::pictureIndex(const QString &pictureId) const {
+    for (qsizetype index = 0; index < m_project.pictures.size(); ++index) {
+        if (m_project.pictures.at(index).id == pictureId)
+            return index;
+    }
+    return -1;
+}
+
+void Backend::reusePicture(const QString &pictureId) {
+    const qsizetype index = pictureIndex(pictureId);
+    if (index < 0)
+        return;
+
+    auto pictures = m_project.pictures;
+    const auto &original = m_project.pictures.at(index);
+    pictures.insert(index + 1, {newPictureId(), original.path, original.name, {}, {}});
+    setErrorMessage({});
+    savePictures(std::move(pictures));
+}
+
+void Backend::removePicture(const QString &pictureId) {
+    const qsizetype index = pictureIndex(pictureId);
+    if (index < 0)
+        return;
+
+    auto pictures = m_project.pictures;
+    pictures.removeAt(index);
+    setErrorMessage({});
+    savePictures(std::move(pictures));
+}
+
+void Backend::toggleFixedTime(const QString &pictureId, bool start, bool fixed) {
+    const qsizetype index = pictureIndex(pictureId);
+    if (index < 0 || m_timeline.durationUs <= 0)
+        return;
+    auto pictures = m_project.pictures;
+    auto &picture = pictures[index];
+    auto &time = start ? picture.fixedStartUs : picture.fixedEndUs;
+    if (time.has_value() == fixed)
+        return;
+
+    if (fixed) {
+        for (const auto &zone : m_timeline.zones) {
+            for (const auto &interval : zone.pictures) {
+                if (interval.pictureId == pictureId)
+                    time = start ? interval.startUs : interval.endUs;
+            }
+        }
+        if (!time)
+            return;
+    } else {
+        time.reset();
+    }
+    setErrorMessage({});
+    savePictures(std::move(pictures));
+}
+
+void Backend::setFixedTime(const QString &pictureId, bool start, qint64 timeUs) {
+    const qsizetype index = pictureIndex(pictureId);
+    if (index < 0 || m_timeline.durationUs <= 0)
+        return;
+    auto candidate = Timeline::editFixedTime(m_project.pictures, index,
+        start ? Timeline::Boundary::Start : Timeline::Boundary::End, timeUs);
+    if (candidate != m_project.pictures) {
+        setErrorMessage({});
+        savePictures(std::move(candidate));
+    }
+}
+
+void Backend::snapFixedTime(const QString &pictureId, bool start, qint64 seamUs) {
+    if (m_timeline.songSeams.contains(seamUs))
+        setFixedTime(pictureId, start, seamUs);
+}
+
+bool Backend::beginPictureDrag(const QString &pictureId) {
+    if (m_pictureDrag || pictureIndex(pictureId) < 0)
+        return false;
+    m_pictureDrag = PictureDrag{pictureId, m_project.pictures, m_project.pictures, -1, {}};
+    emit pictureDragChanged();
+    return true;
+}
+
+void Backend::previewPictureDrag(int slot) {
+    if (!m_pictureDrag || slot < 0 || slot > m_pictureDrag->base.size())
+        return;
+    const auto &drag = *m_pictureDrag;
+    updatePictureDrag(Timeline::previewMove(drag.base, drag.pictureId, slot), slot);
+}
+
+void Backend::previewFixedPictureDrag(int slot, qint64 startUs, qint64 snapToleranceUs) {
+    if (!m_pictureDrag || m_timeline.durationUs <= 0 || slot < 0 || slot > m_pictureDrag->base.size())
+        return;
+    const auto &drag = *m_pictureDrag;
+    auto candidate = Timeline::previewFixedStartMove(drag.base, drag.pictureId, slot, startUs,
+                                                     m_timeline.songSeams, snapToleranceUs);
+    const qsizetype source = pictureIndex(drag.pictureId);
+    for (qsizetype target = 0; target < candidate.size(); ++target) {
+        if (candidate.at(target).id == drag.pictureId) {
+            slot = target == source ? std::clamp<qsizetype>(slot, source, source + 1)
+                                    : target > source ? target + 1 : target;
+            break;
+        }
+    }
+    updatePictureDrag(std::move(candidate), slot);
+}
+
+void Backend::updatePictureDrag(QList<ProjectStore::Picture> candidate, int slot) {
+    auto &drag = *m_pictureDrag;
+    if (drag.slot == slot && drag.candidate == candidate)
+        return;
+    drag.candidate = std::move(candidate);
+    drag.slot = slot;
+    const auto timing = Timeline::deriveTimeline(m_project.soundtrack, drag.candidate);
+    drag.preview.clear();
+    if (timing.zones.isEmpty()) {
+        for (const auto &picture : drag.candidate)
+            drag.preview.insert(picture.id, pictureTiming(picture, timing, nullptr));
+    } else {
+        qsizetype index = 0;
+        for (const auto &zone : timing.zones) {
+            for (const auto &interval : zone.pictures)
+                drag.preview.insert(interval.pictureId, pictureTiming(drag.candidate.at(index++), timing, &interval));
+        }
+    }
+    emit pictureDragChanged();
+}
+
+void Backend::commitPictureDrag() {
+    if (!m_pictureDrag)
+        return;
+    auto candidate = std::move(m_pictureDrag->candidate);
+    cancelPictureDrag();
+    if (candidate != m_project.pictures) {
+        setErrorMessage({});
+        savePictures(std::move(candidate));
+    }
+}
+
+void Backend::cancelPictureDrag() {
+    if (!m_pictureDrag)
+        return;
+    m_pictureDrag.reset();
+    emit pictureDragChanged();
+}
+
+void Backend::savePictures(QList<ProjectStore::Picture> pictures) {
+    auto next = m_project;
+    next.pictures = std::move(pictures);
+    commitEdit(std::move(next));
+}
+
+void Backend::resetHistory() {
+    m_history = {m_project};
+    m_historyIndex = 0;
+}
+
+void Backend::commitEdit(ProjectStore::Project next) {
+    if (next.pictures == m_project.pictures && next.soundtrack == m_project.soundtrack)
+        return;
+    if (!persistEdit(next))
+        return;
+
+    m_history.resize(m_historyIndex + 1);
+    m_history.append(next);
+    ++m_historyIndex;
+    publishEdit(std::move(next));
+}
+
+void Backend::undo() {
+    if (canUndo())
+        restoreEdit(m_historyIndex - 1);
+}
+
+void Backend::redo() {
+    if (canRedo())
+        restoreEdit(m_historyIndex + 1);
+}
+
+void Backend::restoreEdit(qsizetype index) {
+    setErrorMessage({});
+    auto next = m_history.at(index);
+    if (!persistEdit(next))
+        return;
+
+    m_historyIndex = index;
+    publishEdit(std::move(next));
+}
+
+bool Backend::persistEdit(const ProjectStore::Project &next) {
+    const QString error = ProjectStore::save(next);
+    if (error.isEmpty())
+        return true;
+    setErrorMessage(error);
+    return false;
+}
+
+void Backend::publishEdit(ProjectStore::Project next) {
+    const bool changedSoundtrack = m_project.soundtrack != next.soundtrack;
+    m_project = std::move(next);
+    updateTimeline();
+    if (changedSoundtrack)
+        emit soundtrackChanged();
+    emit historyChanged();
+}
+
+void Backend::togglePreviewPlayback() {
+    if (soundtrackDurationUs() == 0)
+        return;
+    if (!previewPlaying())
+        setErrorMessage({});
+    m_preview.togglePlaying();
+}
+
+QUrl Backend::previewPictureUrl() const {
+    // The last playable instant holds the final Picture or black at the end.
+    const auto position = std::min(previewPositionUs(), m_timeline.durationUs - 1);
+    const auto *interval = Timeline::pictureAt(m_timeline, position);
+    if (!interval)
+        return {};
+    const qsizetype index = pictureIndex(interval->pictureId);
+    return index < 0 ? QUrl{} : QUrl::fromLocalFile(QDir(projectFolder()).filePath(m_project.pictures.at(index).path));
+}
+
+void Backend::updateTimeline() {
+    m_timeline = Timeline::deriveTimeline(m_project.soundtrack, m_project.pictures);
+    m_preview.setSoundtrack(m_project.folder, m_project.soundtrack, m_timeline.durationUs, m_projectSession);
+    cancelPictureDrag();
+    emit timelineChanged();
+    emit previewPictureChanged();
+}
+
+QVariantMap Backend::pictureCard(const ProjectStore::Picture &picture, qsizetype slot,
+                                 const Timeline::Interval *interval) const {
+    QVariantMap card = pictureTiming(picture, m_timeline, interval);
+    card.insert("id", picture.id);
+    card.insert("name", picture.name);
+    card.insert("path", picture.path);
+    card.insert("slot", slot);
+    card.insert("source", QUrl::fromLocalFile(QDir(projectFolder()).filePath(picture.path)));
+    return card;
+}
+
+QVariantMap Backend::pictureTiming(const ProjectStore::Picture &picture, const Timeline::Derived &timing,
+                                    const Timeline::Interval *interval) const {
+    QStringList conflicts;
+    for (const auto conflict : timing.conflicts.value(picture.id)) {
+        switch (conflict) {
+        case Timeline::Conflict::StartOutOfRange:
+            conflicts << tr("Fixed Start is outside the Soundtrack.");
+            break;
+        case Timeline::Conflict::EndOutOfRange:
+            conflicts << tr("Fixed End is outside the Soundtrack.");
+            break;
+        case Timeline::Conflict::NonPositiveSpan:
+            conflicts << tr("Fixed End must be after Fixed Start.");
+            break;
+        case Timeline::Conflict::Overlap:
+            conflicts << tr("Fixed Times overlap another Picture or disagree with the Storyboard order.");
+            break;
+        }
+    }
+    return {{"timed", interval != nullptr}, {"conflicts", conflicts},
+            {"hasFixedStart", picture.fixedStartUs.has_value()}, {"hasFixedEnd", picture.fixedEndUs.has_value()},
+            {"startUs", interval ? interval->startUs : picture.fixedStartUs.value_or(0)},
+            {"endUs", interval ? interval->endUs : picture.fixedEndUs.value_or(0)}};
+}
+
+bool Backend::exportReady() const {
+    return !m_project.pictures.isEmpty() && m_timeline.durationUs > 0 && m_timeline.conflicts.isEmpty();
+}
+
+QVariantList Backend::pictures() const {
+    QVariantList cards;
+    for (const auto &zone : m_timeline.zones) {
+        for (const auto &interval : zone.pictures) {
+            const qsizetype slot = cards.size();
+            cards.append(pictureCard(m_project.pictures.at(slot), slot, &interval));
+        }
+    }
+    if (m_timeline.zones.isEmpty()) {
+        for (const auto &picture : m_project.pictures)
+            cards.append(pictureCard(picture, cards.size(), nullptr));
+    }
+    return cards;
+}
+
+QVariantList Backend::storyboard() const {
+    const QVariantList cards = pictures();
+    QVariantList rows;
+    qsizetype slot = 0;
+    qsizetype seam = 0;
+    auto appendSeams = [&](Timeline::Time end) {
+        while (seam < m_timeline.songSeams.size() && m_timeline.songSeams.at(seam) <= end) {
+            rows.append(QVariantMap{{"kind", "seam"}, {"index", seam}, {"timeUs", m_timeline.songSeams.at(seam)}});
+            ++seam;
+        }
+    };
+    if (m_timeline.zones.isEmpty()) {
+        rows.append(QVariantMap{{"kind", "zone"}, {"timed", false}, {"pictures", cards}});
+        appendSeams(m_timeline.durationUs);
+    }
+    for (qsizetype index = 0; index < m_timeline.zones.size(); ++index) {
+        const auto &zone = m_timeline.zones.at(index);
+        appendSeams(zone.startUs);
+        rows.append(QVariantMap{{"kind", "zone"}, {"index", index}, {"timed", true},
+                               {"startUs", zone.startUs}, {"endUs", zone.endUs},
+                               {"pictures", cards.mid(slot, zone.pictures.size())}});
+        slot += zone.pictures.size();
+        if (zone.endUs > 0)
+            appendSeams(zone.endUs - 1);
+    }
+    appendSeams(m_timeline.durationUs);
+    return rows;
+}

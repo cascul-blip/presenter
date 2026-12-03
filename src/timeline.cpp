@@ -1,0 +1,239 @@
+#include "timeline.h"
+
+#include <QtNumeric>
+#include <algorithm>
+#include <limits>
+#include <utility>
+
+namespace Timeline {
+
+Derived deriveTimeline(const QList<Song> &songs, const QList<Picture> &pictures) {
+    Derived result;
+    for (const Song &song : songs) {
+        if (song.durationUs <= 0)
+            continue;
+        if (result.durationUs > 0)
+            result.songSeams.append(result.durationUs);
+        result.durationUs += std::min(song.durationUs, std::numeric_limits<Time>::max() - result.durationUs);
+        if (result.durationUs == std::numeric_limits<Time>::max())
+            break;
+    }
+    struct Anchor {
+        qsizetype slot;
+        Time time;
+    };
+    QList<Anchor> boundaries{{0, 0}};
+    auto outsideSoundtrack = [&](const std::optional<Time> &value) {
+        return result.durationUs > 0 && value && (*value < 0 || *value > result.durationUs);
+    };
+    auto flagOverlap = [&](const Picture &picture) {
+        auto &conflicts = result.conflicts[picture.id];
+        if (!conflicts.contains(Conflict::Overlap))
+            conflicts.append(Conflict::Overlap);
+    };
+    std::optional<Time> previousMaximum;
+    for (qsizetype index = 0; index < pictures.size(); ++index) {
+        const Picture &picture = pictures.at(index);
+        if (outsideSoundtrack(picture.fixedStartUs))
+            result.conflicts[picture.id].append(Conflict::StartOutOfRange);
+        if (outsideSoundtrack(picture.fixedEndUs))
+            result.conflicts[picture.id].append(Conflict::EndOutOfRange);
+        if (picture.fixedStartUs && picture.fixedEndUs && *picture.fixedEndUs <= *picture.fixedStartUs)
+            result.conflicts[picture.id].append(Conflict::NonPositiveSpan);
+
+        const auto &start = picture.fixedStartUs;
+        const auto &end = picture.fixedEndUs;
+        if (start)
+            boundaries.append({index, *picture.fixedStartUs});
+        if (end)
+            boundaries.append({index + 1, *picture.fixedEndUs});
+        for (const auto &time : {start, end}) {
+            if (time && previousMaximum && *time < *previousMaximum)
+                flagOverlap(picture);
+        }
+        previousMaximum = std::max({previousMaximum, start, end});
+    }
+    std::optional<Time> nextMinimum;
+    for (auto it = pictures.crbegin(); it != pictures.crend(); ++it) {
+        for (const auto &time : {it->fixedStartUs, it->fixedEndUs}) {
+            if (!time)
+                continue;
+            if (nextMinimum && *time > *nextMinimum)
+                flagOverlap(*it);
+        }
+        for (const auto &time : {it->fixedStartUs, it->fixedEndUs}) {
+            if (time && (!nextMinimum || *time < *nextMinimum))
+                nextMinimum = time;
+        }
+    }
+    if (result.durationUs == 0 || !result.conflicts.isEmpty())
+        return result;
+    boundaries.append({pictures.size(), result.durationUs});
+
+    for (qsizetype index = 1; index < boundaries.size(); ++index) {
+        const auto [first, start] = boundaries.at(index - 1);
+        const auto [last, end] = boundaries.at(index);
+        const qsizetype count = last - first;
+        if (count == 0 && start == end)
+            continue;
+
+        Zone zone{start, end, {}};
+        if (count > 0) {
+            const Time quotient = (end - start) / count;
+            const Time remainder = (end - start) % count;
+            Time position = start;
+            for (qsizetype offset = 0; offset < count; ++offset) {
+                const Time next = position + quotient + (offset < remainder ? 1 : 0);
+                zone.pictures.append({pictures.at(first + offset).id, position, next});
+                position = next;
+            }
+        }
+        result.zones.append(std::move(zone));
+    }
+    return result;
+}
+
+QList<Picture> previewMove(const QList<Picture> &base, const QString &pictureId, qsizetype slot) {
+    if (slot < 0 || slot > base.size())
+        return base;
+    const auto picture = std::find_if(base.cbegin(), base.cend(), [&](const Picture &entry) {
+        return entry.id == pictureId;
+    });
+    if (picture == base.cend())
+        return base;
+
+    const qsizetype from = picture - base.cbegin();
+    const qsizetype to = slot > from ? slot - 1 : slot;
+    auto candidate = base;
+    if (from != to)
+        candidate.move(from, to);
+    return candidate;
+}
+
+QList<Picture> editFixedTime(const QList<Picture> &base, qsizetype index, Boundary boundary, Time time) {
+    auto candidate = base;
+    Picture &picture = candidate[index];
+    if (boundary == Boundary::Start) {
+        picture.fixedStartUs = time;
+        return candidate;
+    }
+    const auto oldEnd = picture.fixedEndUs;
+    picture.fixedEndUs = time;
+    if (picture.fixedStartUs || oldEnd == time)
+        return candidate;
+
+    qsizetype target = index;
+    if (!oldEnd || time > *oldEnd) {
+        for (qsizetype i = index + 1; i < base.size(); ++i) {
+            if (base.at(i).fixedStartUs && time > *base.at(i).fixedStartUs)
+                target = i;
+        }
+    }
+    if ((!oldEnd && target == index) || (oldEnd && time < *oldEnd)) {
+        for (qsizetype i = index; i > 0; --i) {
+            if (base.at(i - 1).fixedStartUs && time <= *base.at(i - 1).fixedStartUs)
+                target = i - 1;
+        }
+    }
+    if (target != index)
+        candidate.move(index, target);
+    return candidate;
+}
+
+QList<Picture> previewFixedStartMove(const QList<Picture> &base, const QString &pictureId, qsizetype slot,
+                                    Time time, const QList<Time> &seams, Time snapTolerance) {
+    const auto found = std::find_if(base.cbegin(), base.cend(), [&](const Picture &picture) {
+        return picture.id == pictureId;
+    });
+    if (found == base.cend() || !found->fixedStartUs || slot < 0 || slot > base.size())
+        return base;
+    const qsizetype index = found - base.cbegin();
+    std::optional<Time> duration;
+    Time proposedEnd = 0;
+    bool hasEnd = false;
+    if (found->fixedEndUs) {
+        Time span = 0;
+        if (qSubOverflow(*found->fixedEndUs, *found->fixedStartUs, &span))
+            return base;
+        duration = span;
+        hasEnd = !qAddOverflow(time, span, &proposedEnd);
+    }
+    auto distanceBetween = [](Time a, Time b) {
+        // Unsigned subtraction gives the distance between ordered signed endpoints.
+        return quint64(std::max(a, b)) - quint64(std::min(a, b));
+    };
+    std::optional<Time> snap;
+    quint64 nearest = quint64(std::max<Time>(0, snapTolerance));
+    for (Time seam : seams) {
+        const quint64 startDistance = distanceBetween(seam, time);
+        if (startDistance <= nearest && (!snap || startDistance < nearest)) {
+            nearest = startDistance;
+            snap = seam;
+        }
+        Time shiftedStart = 0;
+        if (hasEnd && !qSubOverflow(seam, *duration, &shiftedStart)) {
+            const quint64 endDistance = distanceBetween(seam, proposedEnd);
+            if (endDistance <= nearest && (!snap || endDistance < nearest)) {
+                nearest = endDistance;
+                snap = shiftedStart;
+            }
+        }
+    }
+    const Time start = snap.value_or(time);
+    auto candidate = base;
+    auto &picture = candidate[index];
+    if (picture.fixedEndUs) {
+        Time delta, end;
+        if (qSubOverflow(start, *picture.fixedStartUs, &delta) || qAddOverflow(*picture.fixedEndUs, delta, &end))
+            return base;
+        picture.fixedEndUs = end;
+    }
+    picture.fixedStartUs = start;
+
+    // Keep the pointer slot among flexible Pictures, constrained by Fixed Starts.
+    // Equal starts keep the original relative order.
+    qsizetype firstSlot = 0;
+    qsizetype lastSlot = base.size();
+    for (qsizetype i = 0; i < base.size(); ++i) {
+        const auto anchor = base.at(i).fixedStartUs;
+        if (i == index || !anchor)
+            continue;
+        if (*anchor < start || (*anchor == start && i < index))
+            firstSlot = i + 1;
+        else
+            lastSlot = std::min(lastSlot, i);
+    }
+    if (firstSlot <= lastSlot)
+        slot = std::clamp(slot, firstSlot, lastSlot);
+
+    const qsizetype target = slot > index ? slot - 1 : slot;
+    if (index != target)
+        candidate.move(index, target);
+    return candidate;
+}
+
+const Interval *pictureAt(const Derived &timeline, Time positionUs) {
+    const auto zone = std::upper_bound(timeline.zones.cbegin(), timeline.zones.cend(), positionUs,
+        [](Time position, const Zone &entry) { return position < entry.endUs; });
+    if (zone == timeline.zones.cend() || positionUs < zone->startUs)
+        return nullptr;
+    const auto picture = std::upper_bound(zone->pictures.cbegin(), zone->pictures.cend(), positionUs,
+        [](Time position, const Interval &entry) { return position < entry.endUs; });
+    return picture == zone->pictures.cend() ? nullptr : &*picture;
+}
+
+std::optional<SongPosition> songAt(const QList<Song> &songs, Time positionUs) {
+    if (positionUs < 0)
+        return std::nullopt;
+    for (qsizetype index = 0; index < songs.size(); ++index) {
+        const auto duration = songs.at(index).durationUs;
+        if (duration <= 0)
+            continue;
+        if (positionUs < duration)
+            return SongPosition{index, positionUs};
+        positionUs -= duration;
+    }
+    return std::nullopt;
+}
+
+}
