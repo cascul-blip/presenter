@@ -34,12 +34,16 @@ jobs:
           cmake --build build --parallel 2
       - name: Run all tests offscreen with a virtual audio output
         run: |
+          useradd -m ci
           export XDG_RUNTIME_DIR="$(mktemp -d)"
           audio_dir="$(mktemp -d)"
           chmod 755 "$audio_dir"
-          chown nobody:nobody "$audio_dir"
+          chown ci:ci "$audio_dir"
           export PULSE_SERVER="unix:$audio_dir/native"
-          su -s /bin/bash nobody -c "HOME='$audio_dir' XDG_RUNTIME_DIR='$audio_dir' pulseaudio --daemonize=yes --disallow-exit --exit-idle-time=-1 --use-pid-file=no -n --load='module-native-protocol-unix socket=$audio_dir/native auth-anonymous=1' --load='module-null-sink sink_name=presenter_ci'"
+          runuser -u ci -- env HOME="$audio_dir" XDG_RUNTIME_DIR="$audio_dir" \
+            pulseaudio --daemonize=yes --disallow-exit --exit-idle-time=-1 --use-pid-file=no -n \
+              --load="module-native-protocol-unix socket=$audio_dir/native auth-anonymous=1" \
+              --load="module-null-sink sink_name=presenter_ci"
           pactl get-default-sink
           ctest --test-dir build --output-on-failure --no-tests=error
       - name: Verify installed launcher files

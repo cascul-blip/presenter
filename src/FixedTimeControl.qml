@@ -76,6 +76,7 @@ RowLayout {
 
         Menu {
             id: choices
+            objectName: control.start ? "snapFixedStartMenu" : "snapFixedEndMenu"
             y: snap.height
             Instantiator {
                 model: backend.songSeams

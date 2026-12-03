@@ -1081,7 +1081,7 @@ private slots:
         QVERIFY(!backend.exportInProgress());
         QVERIFY(!backend.exportError());
         QCOMPARE(backend.exportProgress(), 1.0);
-        QVERIFY(backend.exportMessage().contains(picker.folder));
+        QVERIFY(backend.exportMessage().contains(QDir::toNativeSeparators(picker.folder)));
     }
 
     void windowShowsAndCancelsExportAfterClosingProject() {
@@ -1521,7 +1521,13 @@ private slots:
         QVERIFY(qAbs(monitor->width() * 9 / 16 - monitor->height()) < 1);
 
         const auto scrubPoint = [&](qreal fraction) {
-            return scrubber->mapToScene(QPointF(scrubber->width() * fraction, scrubber->height() / 2)).toPoint();
+            const qreal left = scrubber->property("leftPadding").toReal();
+            const qreal right = scrubber->property("rightPadding").toReal();
+            auto *handle = qobject_cast<QQuickItem *>(scrubber->property("handle").value<QObject *>());
+            const qreal halfHandle = handle ? handle->width() / 2.0 : 0.0;
+            const qreal startX = left + halfHandle;
+            const qreal trackWidth = qMax(1.0, scrubber->width() - left - right - halfHandle * 2.0);
+            return scrubber->mapToScene(QPointF(startX + trackWidth * fraction, scrubber->height() / 2.0)).toPoint();
         };
         QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, scrubPoint(0.50));
         QTRY_COMPARE(preview->property("source").toUrl(), QUrl::fromLocalFile(dir.filePath("media/Portrait.png")));
@@ -1801,6 +1807,9 @@ private slots:
         QTRY_VERIFY(item(workspace, "snapFixedEnd")->isEnabled());
         QTRY_VERIFY(!item(workspace, "pictureCard0")->property("hasTimingConflict").toBool());
         click("snapFixedEnd");
+        auto *snapMenu = window->findChild<QObject *>("snapFixedEndMenu");
+        QVERIFY(snapMenu);
+        QTRY_VERIFY(snapMenu->property("opened").toBool());
         QTest::keyClick(window, Qt::Key_Down);
         QTest::keyClick(window, Qt::Key_Return);
         QTRY_COMPARE(backend.project().pictures.at(0).fixedEndUs.value_or(-1), 1'250'000);
