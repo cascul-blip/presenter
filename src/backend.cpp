@@ -7,6 +7,7 @@
 #include <QSettings>
 #include <QUuid>
 
+#include <algorithm>
 #include <limits>
 #include <utility>
 
@@ -31,7 +32,14 @@ bool supportedSong(const QString &path) {
 
 Backend::Backend(FilePicker &filePicker, QSettings &settings, QObject *parent)
     : QObject(parent), m_filePicker(filePicker), m_settings(settings),
-      m_recentProjects(settings.value(recentProjectsKey).toStringList()) {}
+      m_recentProjects(settings.value(recentProjectsKey).toStringList()) {
+    connect(&m_preview, &PreviewPlayback::positionChanged, this, [this] {
+        emit previewPositionChanged();
+        emit previewPictureChanged();
+    });
+    connect(&m_preview, &PreviewPlayback::playingChanged, this, &Backend::previewPlayingChanged);
+    connect(&m_preview, &PreviewPlayback::playbackError, this, &Backend::setErrorMessage);
+}
 
 Backend::Backend(FilePicker &filePicker, QSettings &settings, MediaProcessRunner &mediaRunner, QObject *parent)
     : Backend(filePicker, settings, parent) {
@@ -438,10 +446,30 @@ bool Backend::savePictures(QList<ProjectStore::Picture> pictures) {
     return true;
 }
 
+void Backend::togglePreviewPlayback() {
+    if (soundtrackDurationUs() == 0)
+        return;
+    if (!previewPlaying())
+        setErrorMessage({});
+    m_preview.togglePlaying();
+}
+
+QUrl Backend::previewPictureUrl() const {
+    // The last playable instant holds the final Picture or black at the end.
+    const auto position = std::min(previewPositionUs(), m_timeline.durationUs - 1);
+    const auto *interval = Timeline::pictureAt(m_timeline, position);
+    if (!interval)
+        return {};
+    const qsizetype index = pictureIndex(interval->pictureId);
+    return index < 0 ? QUrl{} : QUrl::fromLocalFile(QDir(projectFolder()).filePath(m_project.pictures.at(index).path));
+}
+
 void Backend::updateTimeline() {
     m_timeline = Timeline::deriveTimeline(m_project.soundtrack, m_project.pictures);
+    m_preview.setSoundtrack(m_project.folder, m_project.soundtrack, m_timeline.durationUs, m_projectSession);
     cancelPictureDrag();
     emit timelineChanged();
+    emit previewPictureChanged();
 }
 
 QVariantMap Backend::pictureCard(const ProjectStore::Picture &picture, qsizetype slot,

@@ -49,4 +49,12 @@ Derived deriveTimeline(const QList<Song> &songs, const QList<Picture> &pictures)
 
 // The insertion slot is measured in the original order, before removing the Picture.
 QList<Picture> previewMove(const QList<Picture> &base, const QString &pictureId, qsizetype slot);
+// Visual intervals are half-open. An empty or invalid Zone has no Picture.
+const Interval *pictureAt(const Derived &timeline, Time positionUs);
+
+struct SongPosition {
+    qsizetype index;
+    Time offsetUs;
+};
+std::optional<SongPosition> songAt(const QList<Song> &songs, Time positionUs);
 }

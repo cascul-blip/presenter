@@ -67,6 +67,25 @@ bool write(const QString &path, const QByteArray &contents) {
     return file.open(QIODevice::WriteOnly) && file.write(contents) == contents.size();
 }
 
+// Two seconds of PCM with the whole fixture generated locally.
+bool writeTestTrack(const QString &path) {
+    constexpr qint32 sampleRate = 8'000;
+    const QByteArray silence(2 * sampleRate * 2, '\0');
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly))
+        return false;
+    QDataStream wave(&file);
+    wave.setByteOrder(QDataStream::LittleEndian);
+    wave.writeRawData("RIFF", 4);
+    wave << quint32(36 + silence.size());
+    wave.writeRawData("WAVEfmt ", 8);
+    wave << quint32(16) << quint16(1) << quint16(1) << quint32(sampleRate)
+         << quint32(2 * sampleRate) << quint16(2) << quint16(16);
+    wave.writeRawData("data", 4);
+    wave << quint32(silence.size());
+    return wave.writeRawData(silence.constData(), silence.size()) == silence.size();
+}
+
 #ifdef Q_OS_LINUX
 int lines(const QString &path) {
     QFile file(path);
@@ -575,6 +594,123 @@ private slots:
         QCOMPARE(backend.project().pictures.at(0).fixedStartUs.value_or(-1), 4'000'000);
     }
 
+    void previewSeeksToPicturesAndBlackZonesAtExactCuts() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QSettings settings(dir.filePath("settings.ini"), QSettings::IniFormat);
+        FakeFilePicker picker;
+        Backend backend(picker, settings);
+        QVERIFY(write(dir.filePath("presenter.json"), R"({
+            "version": 1,
+            "soundtrack": [{"path": "media/Track.wav", "name": "Track.wav", "durationUs": 10000000}],
+            "pictures": [
+                {"id": "one", "path": "media/One.png", "name": "One.png", "fixedStartUs": 2000000},
+                {"id": "two", "path": "media/Two.png", "name": "Two.png"}
+            ]
+        })"));
+        backend.openRecentProject(dir.path());
+        QCOMPARE(backend.soundtrackDurationUs(), 10'000'000);
+        QCOMPARE(backend.previewPositionUs(), 0);
+        QVERIFY(backend.previewPictureUrl().isEmpty());
+
+        backend.seekPreview(1'999'999);
+        QVERIFY(backend.previewPictureUrl().isEmpty());
+        backend.seekPreview(2'000'000);
+        QCOMPARE(backend.previewPictureUrl(), QUrl::fromLocalFile(dir.filePath("media/One.png")));
+        backend.seekPreview(5'999'999);
+        QCOMPARE(backend.previewPictureUrl(), QUrl::fromLocalFile(dir.filePath("media/One.png")));
+        backend.seekPreview(6'000'000);
+        QCOMPARE(backend.previewPictureUrl(), QUrl::fromLocalFile(dir.filePath("media/Two.png")));
+        backend.seekPreview(12'000'000);
+        QCOMPARE(backend.previewPositionUs(), 10'000'000);
+        QCOMPARE(backend.previewPictureUrl(), QUrl::fromLocalFile(dir.filePath("media/Two.png")));
+
+        backend.removeSong(0);
+        backend.seekPreview(6'000'000);
+        QCOMPARE(backend.previewPositionUs(), 0);
+        QVERIFY(backend.previewPictureUrl().isEmpty());
+    }
+
+    void previewPlaysAndSeeksAcrossSongSeamsWithTimingConflicts() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QVERIFY(QDir(dir.path()).mkdir("media"));
+        QVERIFY(writeTestTrack(dir.filePath("media/Repeated.wav")));
+        QVERIFY(write(dir.filePath("presenter.json"), R"({
+            "version": 1,
+            "soundtrack": [
+                {"path": "media/Repeated.wav", "name": "First.wav", "durationUs": 2000000},
+                {"path": "media/Repeated.wav", "name": "Second.wav", "durationUs": 2000000}
+            ],
+            "pictures": [
+                {"id": "one", "path": "media/One.png", "name": "One.png", "fixedStartUs": 1000000, "fixedEndUs": 3000000},
+                {"id": "two", "path": "media/Two.png", "name": "Two.png", "fixedStartUs": 1500000}
+            ]
+        })"));
+        QSettings settings(dir.filePath("settings.ini"), QSettings::IniFormat);
+        FakeFilePicker picker;
+        Backend backend(picker, settings);
+        backend.openRecentProject(dir.path());
+        QCOMPARE(backend.soundtrackDurationUs(), 4'000'000);
+        QVERIFY(backend.previewPictureUrl().isEmpty());
+
+        backend.seekPreview(1'600'000);
+        backend.togglePreviewPlayback();
+        QVERIFY(backend.previewPlaying());
+        QTRY_VERIFY_WITH_TIMEOUT(backend.previewPositionUs() > 2'050'000, 5000);
+        QVERIFY(backend.previewPictureUrl().isEmpty());
+
+        backend.seekPreview(500'000);
+        backend.seekPreview(2'850'000);
+        backend.seekPreview(1'000'000);
+        QCOMPARE(backend.previewPositionUs(), 1'000'000);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.previewPositionUs() > 1'050'000, 5000);
+        QVERIFY(backend.previewPositionUs() < 2'000'000);
+
+        backend.togglePreviewPlayback();
+        QVERIFY(!backend.previewPlaying());
+        const qint64 paused = backend.previewPositionUs();
+        QTest::qWait(120);
+        QCOMPARE(backend.previewPositionUs(), paused);
+        backend.togglePreviewPlayback();
+        backend.openRecentProject(dir.path());
+        QVERIFY(!backend.previewPlaying());
+        QCOMPARE(backend.previewPositionUs(), 0);
+    }
+
+    void previewKeepsTheLastPictureAtTheEndAndRestartsFromTheBeginning() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QVERIFY(QDir(dir.path()).mkdir("media"));
+        QVERIFY(writeTestTrack(dir.filePath("media/Track.wav")));
+        QVERIFY(write(dir.filePath("presenter.json"), R"({
+            "version": 1,
+            "soundtrack": [{"path": "media/Track.wav", "name": "Track.wav", "durationUs": 2000000}],
+            "pictures": [
+                {"id": "one", "path": "media/One.png", "name": "One.png"},
+                {"id": "two", "path": "media/Two.png", "name": "Two.png"}
+            ]
+        })"));
+        QSettings settings(dir.filePath("settings.ini"), QSettings::IniFormat);
+        FakeFilePicker picker;
+        Backend backend(picker, settings);
+        backend.openRecentProject(dir.path());
+        backend.seekPreview(700'000);
+        const auto opening = QUrl::fromLocalFile(dir.filePath("media/One.png"));
+        const auto closing = QUrl::fromLocalFile(dir.filePath("media/Two.png"));
+        QCOMPARE(backend.previewPictureUrl(), opening);
+        backend.togglePreviewPlayback();
+        QTRY_COMPARE_WITH_TIMEOUT(backend.previewPictureUrl(), closing, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.previewPlaying(), 5000);
+        QCOMPARE(backend.previewPositionUs(), 2'000'000);
+        QCOMPARE(backend.previewPictureUrl(), closing);
+
+        backend.togglePreviewPlayback();
+        QCOMPARE(backend.previewPositionUs(), 0);
+        QCOMPARE(backend.previewPictureUrl(), opening);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.previewPositionUs() > 50'000, 5000);
+    }
+
     void themeFallsBack() {
         QTemporaryDir dir;
         Theme theme(dir.path());
@@ -763,6 +899,95 @@ private slots:
             }
         }
         QVERIFY2(problems.isEmpty(), qPrintable(problems.join('\n')));
+    }
+
+    void windowScrubsThePreviewAndEnablesControlsWhenOnlyPictureTimingIsInvalid() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QVERIFY(QDir(dir.path()).mkdir("media"));
+        QImage portrait(16, 32, QImage::Format_RGB32);
+        portrait.fill(Qt::red);
+        QVERIFY(portrait.save(dir.filePath("media/Portrait.png")));
+        QVERIFY(writeTestTrack(dir.filePath("media/Repeated.wav")));
+        const QString manifest = dir.filePath("presenter.json");
+        QVERIFY(write(manifest, R"({
+            "version": 1,
+            "soundtrack": [],
+            "pictures": [{"id": "one", "path": "media/Portrait.png", "name": "Portrait.png",
+                          "fixedStartUs": 1200000, "fixedEndUs": 2600000}]
+        })"));
+        FakeFilePicker picker;
+        QSettings settings(dir.filePath("settings.ini"), QSettings::IniFormat);
+        Backend backend(picker, settings);
+        Translator translator(dir.filePath("language"));
+        Theme theme(dir.path());
+        QStringList warnings;
+        QQmlApplicationEngine engine;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        backend.openRecentProject(dir.path());
+
+        auto *scrubber = item(window->contentItem(), "previewScrubber");
+        auto *play = item(window->contentItem(), "previewPlayButton");
+        auto *monitor = item(window->contentItem(), "previewMonitor");
+        auto *preview = item(window->contentItem(), "previewPicture");
+        QVERIFY(scrubber && play && monitor && preview);
+        QVERIFY(!scrubber->isEnabled());
+        QVERIFY(!play->isEnabled());
+        QVERIFY(preview->property("source").toUrl().isEmpty());
+
+        auto project = readCatalog(manifest);
+        const QJsonObject song{{"path", "media/Repeated.wav"}, {"name", "Repeated.wav"}, {"durationUs", 2'000'000}};
+        project.insert("soundtrack", QJsonArray{song, song});
+        QVERIFY(write(manifest, QJsonDocument(project).toJson()));
+        backend.openRecentProject(dir.path());
+        QTRY_VERIFY(scrubber->isEnabled() && play->isEnabled());
+        QTRY_VERIFY(item(window->contentItem(), "previewSongSeam0"));
+        QTRY_VERIFY(monitor->width() > 0 && scrubber->width() > 0);
+        QVERIFY(qAbs(monitor->width() * 9 / 16 - monitor->height()) < 1);
+
+        const auto scrubPoint = [&](qreal fraction) {
+            return scrubber->mapToScene(QPointF(scrubber->width() * fraction, scrubber->height() / 2)).toPoint();
+        };
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, scrubPoint(0.50));
+        QTRY_COMPARE(preview->property("source").toUrl(), QUrl::fromLocalFile(dir.filePath("media/Portrait.png")));
+        QTRY_VERIFY(qAbs(preview->property("paintedHeight").toReal() - monitor->height()) < 1);
+        QVERIFY(qAbs(preview->property("paintedWidth").toReal() - monitor->height() / 2) < 1);
+
+        QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, scrubPoint(0.50));
+        QTest::mouseMove(window, scrubPoint(0.85));
+        QTRY_VERIFY(preview->property("source").toUrl().isEmpty());
+        QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, scrubPoint(0.85));
+
+        backend.seekPreview(1'500'000);
+        QTRY_COMPARE(scrubber->property("value").toDouble(), 1'500'000.0);
+        QTRY_COMPARE(preview->property("source").toUrl(), QUrl::fromLocalFile(dir.filePath("media/Portrait.png")));
+
+        backend.removeSong(1);
+        QTRY_VERIFY(scrubber->isEnabled() && play->isEnabled());
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, scrubPoint(0.70));
+        QTRY_VERIFY(backend.previewPositionUs() > 1'200'000 && backend.previewPositionUs() < 2'000'000);
+        QVERIFY(preview->property("source").toUrl().isEmpty());
+
+        backend.removeSong(0);
+        QTRY_VERIFY(!scrubber->isEnabled() && !play->isEnabled());
+        QCOMPARE(backend.previewPositionUs(), 0);
+
+        const qreal normalWidth = monitor->width();
+        window->resize(760, 540);
+        QTRY_VERIFY(monitor->width() < normalWidth);
+        QVERIFY(qAbs(monitor->width() * 9 / 16 - monitor->height()) < 1);
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
 
     void windowOpensTheWorkspaceAndEditsTheSoundtrack() {

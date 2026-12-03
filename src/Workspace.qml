@@ -69,21 +69,17 @@ Item {
             }
 
             ColumnLayout {
+                id: dock
                 Layout.minimumWidth: 310
                 Layout.maximumWidth: 310
                 Layout.fillHeight: true
                 spacing: 16
 
-                Label {
-                    text: qsTr("Preview")
-                    font.pixelSize: 16
-                    font.weight: Font.DemiBold
-                }
-                Rectangle {
+                Preview {
                     Layout.fillWidth: true
-                    Layout.preferredHeight: width * 9 / 16
-                    color: "black"
-                    radius: theme.radius
+                    dockHeight: dock.height
+                    secondaryText: page.secondaryText
+                    formatTime: page.formatTime
                 }
                 Rectangle {
                     objectName: "inspector"
