@@ -1,8 +1,14 @@
+#include <QDataStream>
 #include <QDir>
+#include <QDragEnterEvent>
+#include <QDropEvent>
 #include <QFile>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QMimeData>
 #include <QSettings>
+#include <QStandardPaths>
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QQmlApplicationEngine>
@@ -16,6 +22,7 @@
 
 #include "backend.h"
 #include "filepicker.h"
+#include "mediaprocessrunner.h"
 #include "theme.h"
 #include "translator.h"
 
@@ -25,12 +32,33 @@ class FakeFilePicker : public FilePicker {
 public:
     QString folder;
     Request lastRequest;
+    QList<QUrl> files;
 
     void pick(const Request &request, Completion completion) override {
         lastRequest = request;
-        completion({folder.isEmpty() ? QList<QUrl>{} : QList<QUrl>{QUrl::fromLocalFile(folder)}, {}});
+        completion({request.mode == Mode::OpenFiles ? files
+                    : folder.isEmpty() ? QList<QUrl>{} : QList<QUrl>{QUrl::fromLocalFile(folder)}, {}});
     }
 };
+
+class FakeMediaProcessRunner : public MediaProcessRunner {
+public:
+    void probeAudio(const QString &, QObject *, ProbeCompletion completion) override {
+        probes.append(std::move(completion));
+    }
+
+    void completeProbe(qint64 durationUs) {
+        auto complete = probes.takeFirst();
+        complete({durationUs, {}});
+    }
+
+    QList<ProbeCompletion> probes;
+};
+
+QByteArray read(const QString &path) {
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+}
 
 bool write(const QString &path, const QByteArray &contents) {
     QFile file(path);
@@ -245,6 +273,167 @@ private slots:
         QCOMPARE(backend.recentProjects(), QStringList{QFileInfo(dir.filePath("Good")).canonicalFilePath()});
     }
 
+    void songsImportedFromThePickerKeepTheirOrderAndPortableCopies() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        FakeFilePicker picker;
+        FakeMediaProcessRunner runner;
+        QSettings settings(dir.filePath("settings.ini"), QSettings::IniFormat);
+        Backend backend(picker, settings, runner);
+        picker.folder = dir.filePath("Audio Project");
+        QVERIFY(QDir().mkdir(picker.folder));
+        backend.newProject();
+
+        const QString first = dir.filePath("Introduction.MP3");
+        const QString second = dir.filePath("Main.wav");
+        const QString third = dir.filePath("Credits.m4a");
+        QVERIFY(write(first, "one"));
+        QVERIFY(write(second, "two"));
+        QVERIFY(write(third, "three"));
+        picker.files = {QUrl::fromLocalFile(first), QUrl::fromLocalFile(second), QUrl::fromLocalFile(third)};
+        backend.importSongs();
+        QCOMPARE(picker.lastRequest.mode, FilePicker::Mode::OpenFiles);
+        QVERIFY(picker.lastRequest.multiple);
+        QVERIFY(backend.soundtrack().isEmpty());
+
+        QTRY_VERIFY(!runner.probes.isEmpty());
+        runner.completeProbe(1'100'001);
+        QTRY_VERIFY(!runner.probes.isEmpty());
+        runner.completeProbe(1'200'002);
+        QTRY_VERIFY(!runner.probes.isEmpty());
+        runner.completeProbe(900'000);
+        QTRY_COMPARE(backend.soundtrackDurationUs(), 3'200'003);
+        QCOMPARE(backend.songSeams(), (QVariantList{1'100'001, 2'300'003}));
+        const QVariantList soundtrack = backend.soundtrack();
+        QCOMPARE(soundtrack.size(), 3);
+        QCOMPARE(soundtrack[0].toMap().value("name").toString(), QString("Introduction.MP3"));
+        QCOMPARE(soundtrack[1].toMap().value("name").toString(), QString("Main.wav"));
+        QCOMPARE(soundtrack[2].toMap().value("name").toString(), QString("Credits.m4a"));
+        const QString firstCopy = soundtrack[0].toMap().value("path").toString();
+        QVERIFY(QDir::isRelativePath(firstCopy));
+        QVERIFY(!firstCopy.contains('\\'));
+        QCOMPARE(read(QDir(picker.folder).filePath(firstCopy)), QByteArray("one"));
+        QCOMPARE(read(first), QByteArray("one"));
+
+        backend.closeProject();
+        backend.openRecentProject(picker.folder);
+        QCOMPARE(backend.soundtrack(), soundtrack);
+        QCOMPARE(backend.soundtrackDurationUs(), 3'200'003);
+    }
+
+    void soundtrackEditsAutosaveAndReloadFromAMovedProject() {
+        QTemporaryDir dir;
+        FakeFilePicker picker;
+        FakeMediaProcessRunner runner;
+        QSettings settings(dir.filePath("settings.ini"), QSettings::IniFormat);
+        Backend backend(picker, settings, runner);
+        picker.folder = dir.filePath("Original");
+        QVERIFY(QDir().mkdir(picker.folder));
+        backend.newProject();
+
+        const QString first = dir.filePath("First.wav");
+        const QString second = dir.filePath("Second.mp3");
+        QVERIFY(write(first, "one"));
+        QVERIFY(write(second, "two"));
+        backend.importSongUrls({QUrl::fromLocalFile(first), QUrl::fromLocalFile(second)});
+        runner.completeProbe(3'400'000);
+        runner.completeProbe(1'200'000);
+        const QString firstCopy = backend.soundtrack().first().toMap().value("path").toString();
+
+        backend.moveSong(1, 0);
+        QCOMPARE(backend.songSeams(), QVariantList{1'200'000});
+        backend.closeProject();
+        backend.openRecentProject(picker.folder);
+        QCOMPARE(backend.soundtrack().first().toMap().value("name").toString(), QString("Second.mp3"));
+        QCOMPARE(backend.songSeams(), QVariantList{1'200'000});
+        backend.removeSong(1);
+        QCOMPARE(backend.soundtrackDurationUs(), 1'200'000);
+        QVERIFY(backend.songSeams().isEmpty());
+        QCOMPARE(read(QDir(picker.folder).filePath(firstCopy)), QByteArray("one"));
+
+        backend.closeProject();
+        const QString moved = dir.filePath("Moved");
+        QVERIFY(QDir().rename(picker.folder, moved));
+        const QString manifest = QDir(moved).filePath("presenter.json");
+        QJsonObject data = readCatalog(manifest);
+        QJsonObject song = data.value("soundtrack").toArray().first().toObject();
+        const QString normalized = song.value("path").toString();
+        song.insert("path", QString(normalized).replace('/', '\\'));
+        data.insert("soundtrack", QJsonArray{song});
+        QVERIFY(write(manifest, QJsonDocument(data).toJson()));
+        backend.openRecentProject(moved);
+        QCOMPARE(backend.soundtrack().size(), 1);
+        QCOMPARE(backend.soundtrack().first().toMap().value("path").toString(), normalized);
+        QCOMPARE(read(QDir(moved).filePath(normalized)), QByteArray("two"));
+    }
+
+    void closingAProjectCancelsItsPendingSongImports() {
+        QTemporaryDir dir;
+        FakeFilePicker picker;
+        FakeMediaProcessRunner runner;
+        QSettings settings(dir.filePath("settings.ini"), QSettings::IniFormat);
+        Backend backend(picker, settings, runner);
+        picker.folder = dir.filePath("Project");
+        QVERIFY(QDir().mkdir(picker.folder));
+        backend.newProject();
+
+        const QString song = dir.filePath("Song.wav");
+        QVERIFY(write(song, "song"));
+        backend.importSongUrls({QUrl::fromLocalFile(song), QUrl::fromLocalFile(song)});
+        QVERIFY(backend.importingSongs());
+        backend.closeProject();
+        backend.openRecentProject(picker.folder);
+        backend.importSongUrls({QUrl::fromLocalFile(song)});
+
+        // A completion already in flight must not commit to a reopened Project.
+        runner.completeProbe(400'000);
+        QVERIFY(backend.soundtrack().isEmpty());
+        QVERIFY(backend.importingSongs());
+        runner.completeProbe(900'000);
+        QCOMPARE(backend.soundtrackDurationUs(), 900'000);
+        QCOMPARE(backend.soundtrack().size(), 1);
+        QVERIFY(!backend.importingSongs());
+    }
+
+    void realProbeImportsASongAndSkipsUnreadableAudio() {
+        if (QStandardPaths::findExecutable("ffprobe").isEmpty())
+            QSKIP("ffprobe is unavailable");
+
+        QTemporaryDir dir;
+        FakeFilePicker picker;
+        QSettings settings(dir.filePath("settings.ini"), QSettings::IniFormat);
+        Backend backend(picker, settings);
+        picker.folder = dir.filePath("Project");
+        QVERIFY(QDir().mkdir(picker.folder));
+        backend.newProject();
+
+        // 1,000 samples of 16-bit mono PCM at 8,000 Hz is 125 ms.
+        QByteArray wave;
+        QDataStream header(&wave, QIODevice::WriteOnly);
+        header.setByteOrder(QDataStream::LittleEndian);
+        header.writeRawData("RIFF", 4);
+        header << quint32(2036);
+        header.writeRawData("WAVEfmt ", 8);
+        header << quint32(16) << quint16(1) << quint16(1) << quint32(8000) << quint32(16000)
+               << quint16(2) << quint16(16);
+        header.writeRawData("data", 4);
+        header << quint32(2000);
+        wave.append(QByteArray(2000, '\0'));
+
+        const QString unreadable = dir.filePath("Broken.wav");
+        const QString playable = dir.filePath("Entrée [opening].wav");
+        QVERIFY(write(unreadable, "unreadable"));
+        QVERIFY(write(playable, wave));
+        backend.importSongUrls({QUrl::fromLocalFile(unreadable), QUrl::fromLocalFile(playable)});
+        QVERIFY(backend.importingSongs());
+        QVERIFY(backend.soundtrack().isEmpty());
+        QTRY_VERIFY(!backend.importingSongs());
+        QCOMPARE(backend.soundtrack().size(), 1);
+        QCOMPARE(backend.soundtrack().first().toMap().value("name").toString(), QString("Entrée [opening].wav"));
+        QCOMPARE(backend.soundtrackDurationUs(), 125'000);
+        QVERIFY(backend.errorMessage().contains("Broken.wav"));
+    }
+
     void themeFallsBack() {
         QTemporaryDir dir;
         Theme theme(dir.path());
@@ -435,7 +624,7 @@ private slots:
         QVERIFY2(problems.isEmpty(), qPrintable(problems.join('\n')));
     }
 
-    void windowShowsTheStartViewAndOpensTheWorkspace() {
+    void windowOpensTheWorkspaceAndEditsTheSoundtrack() {
         // A temp language and theme, so the test never depends on the desktop's.
         QTemporaryDir dir;
         Translator translator(dir.path() + "/language");
@@ -445,7 +634,8 @@ private slots:
         FakeFilePicker picker;
         picker.folder = dir.filePath("Slides");
         QVERIFY(QDir().mkdir(picker.folder));
-        Backend backend(picker, settings);
+        FakeMediaProcessRunner runner;
+        Backend backend(picker, settings, runner);
 
         QQmlApplicationEngine engine;
         QStringList warnings;
@@ -493,6 +683,50 @@ private slots:
             QPointF(recent->width() / 2, recent->height() / 2)).toPoint();
         QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, recentCenter);
         QTRY_VERIFY(workspace->isVisible());
+
+        auto click = [&](const QString &name) {
+            auto *button = item(workspace, name);
+            QVERIFY(button && button->isVisible());
+            const QPoint center = button->mapToScene(QPointF(button->width() / 2, button->height() / 2)).toPoint();
+            QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, center);
+        };
+        const QString first = dir.filePath("First.wav");
+        const QString second = dir.filePath("Second.m4a");
+        QVERIFY(write(first, "one"));
+        QVERIFY(write(second, "two"));
+        picker.files = {QUrl::fromLocalFile(first)};
+        click("importSongsButton");
+        QTRY_VERIFY(!runner.probes.isEmpty());
+        runner.completeProbe(1'250'000);
+        QTRY_VERIFY(item(workspace, "songTitle0"));
+
+        QMimeData dragData;
+        dragData.setUrls({QUrl::fromLocalFile(second)});
+        const QPoint dropPosition = item(workspace, "storyboard")->mapToScene(QPointF(20, 20)).toPoint();
+        const auto actions = Qt::CopyAction | Qt::MoveAction;
+#if QT_VERSION >= QT_VERSION_CHECK(6, 12, 0)
+        QDragEnterEvent enter(QPointF(dropPosition), actions, &dragData, Qt::LeftButton, Qt::ShiftModifier);
+#else
+        QDragEnterEvent enter(dropPosition, actions, &dragData, Qt::LeftButton, Qt::ShiftModifier);
+#endif
+        QCoreApplication::sendEvent(window, &enter);
+        QVERIFY(enter.isAccepted());
+        QDropEvent drop(dropPosition, actions, &dragData, Qt::LeftButton, Qt::ShiftModifier);
+        QCoreApplication::sendEvent(window, &drop);
+        QVERIFY(drop.isAccepted());
+        QCOMPARE(drop.dropAction(), Qt::CopyAction);
+        QTRY_VERIFY(!runner.probes.isEmpty());
+        runner.completeProbe(2'500'000);
+        QTRY_VERIFY(item(workspace, "songTitle1") && item(workspace, "songSeam0"));
+        QCOMPARE(item(workspace, "songSeam0")->property("text").toString(), QString("Song Seam · 0:01.25"));
+
+        click("moveSongUp1");
+        QTRY_COMPARE(item(workspace, "songTitle0")->property("text").toString(), QString("Second.m4a"));
+        QTRY_COMPARE(item(workspace, "songSeam0")->property("text").toString(), QString("Song Seam · 0:02.5"));
+        const QString copy = backend.soundtrack().first().toMap().value("path").toString();
+        click("removeSong0");
+        QTRY_VERIFY(!item(workspace, "songSeam0"));
+        QCOMPARE(read(QDir(picker.folder).filePath(copy)), QByteArray("two"));
 
         auto *help = window->findChild<QObject *>("help");
         QVERIFY(help);

@@ -24,6 +24,7 @@ add_library(presenter_core STATIC
   src/backend.cpp src/backend.h
   src/projectstore.cpp src/projectstore.h
   src/filepicker.h
+  src/mediaprocessrunner.cpp src/mediaprocessrunner.h
   src/theme.cpp src/theme.h
   src/translator.cpp src/translator.h
   ${picker_sources})
