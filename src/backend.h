@@ -103,7 +103,9 @@ public:
     Q_INVOKABLE void snapFixedTime(const QString &pictureId, bool start, qint64 seamUs);
     Q_INVOKABLE bool beginPictureDrag(const QString &pictureId);
     Q_INVOKABLE void previewPictureDrag(int slot);
+    Q_INVOKABLE void previewPictureDragWithFixedStart(int slot, qint64 fixedStartUs);
     Q_INVOKABLE void previewFixedPictureDrag(int slot, qint64 startUs, qint64 snapToleranceUs);
+    Q_INVOKABLE void previewFixedStartTransferDrag(int targetSlot);
     Q_INVOKABLE void commitPictureDrag();
     Q_INVOKABLE void cancelPictureDrag();
 

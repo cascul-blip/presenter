@@ -93,6 +93,23 @@ Derived deriveTimeline(const QList<Song> &songs, const QList<Picture> &pictures)
     return result;
 }
 
+namespace {
+std::optional<qsizetype> findFlexiblePicture(const QList<Picture> &pictures, const QString &pictureId) {
+    const auto found = std::find_if(pictures.cbegin(), pictures.cend(), [&](const Picture &entry) {
+        return entry.id == pictureId;
+    });
+    if (found == pictures.cend() || found->fixedStartUs || found->fixedEndUs)
+        return std::nullopt;
+    return found - pictures.cbegin();
+}
+
+void moveFromSlot(QList<Picture> &pictures, qsizetype from, qsizetype slot) {
+    const qsizetype to = slot > from ? slot - 1 : slot;
+    if (from != to)
+        pictures.move(from, to);
+}
+} // namespace
+
 QList<Picture> previewMove(const QList<Picture> &base, const QString &pictureId, qsizetype slot) {
     if (slot < 0 || slot > base.size())
         return base;
@@ -102,11 +119,37 @@ QList<Picture> previewMove(const QList<Picture> &base, const QString &pictureId,
     if (picture == base.cend())
         return base;
 
-    const qsizetype from = picture - base.cbegin();
-    const qsizetype to = slot > from ? slot - 1 : slot;
     auto candidate = base;
-    if (from != to)
-        candidate.move(from, to);
+    moveFromSlot(candidate, picture - base.cbegin(), slot);
+    return candidate;
+}
+
+QList<Picture> previewMoveWithFixedStart(const QList<Picture> &base, const QString &pictureId,
+                                         qsizetype slot, Time fixedStartUs) {
+    if (slot < 0 || slot > base.size())
+        return base;
+    const auto from = findFlexiblePicture(base, pictureId);
+    if (!from)
+        return base;
+
+    auto candidate = base;
+    candidate[*from].fixedStartUs = fixedStartUs;
+    moveFromSlot(candidate, *from, slot);
+    return candidate;
+}
+
+QList<Picture> previewFixedStartTransfer(const QList<Picture> &base, const QString &pictureId,
+                                         qsizetype targetSlot) {
+    if (targetSlot < 0 || targetSlot >= base.size())
+        return base;
+    const auto from = findFlexiblePicture(base, pictureId);
+    if (!from || *from == targetSlot || !base.at(targetSlot).fixedStartUs)
+        return base;
+
+    auto candidate = base;
+    candidate[*from].fixedStartUs = *candidate.at(targetSlot).fixedStartUs;
+    candidate[targetSlot].fixedStartUs.reset();
+    moveFromSlot(candidate, *from, targetSlot);
     return candidate;
 }
 

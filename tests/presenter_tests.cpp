@@ -932,7 +932,65 @@ private slots:
         QCOMPARE(backend.project().pictures.at(1).fixedEndUs.value_or(-1), 10'000'000);
     }
 
-    void storyboardPlacesSongSeamsAfterContainingZonesBetweenBoundaryZonesAndAfterUnscheduledRows() {
+    void timelineMoveWithFixedStartAndFixedStartTransferPreserveExpectedInvariants() {
+        const QList<Timeline::Picture> base = {
+            {"p1", "a.png", "P1", {}, {}},
+            {"p2", "b.png", "P2", {}, {}},
+            {"p3", "c.png", "P3", {}, {}},
+            {"p4", "d.png", "P4", 10'000'000, 12'000'000},
+            {"p5", "e.png", "P5", {}, 15'000'000},
+            {"p6", "f.png", "P6", 16'000'000, {}},
+        };
+
+        // Moving a fully flexible picture with Fixed Start sets fixedStartUs and moves to the visual slot.
+        const auto moveForward = Timeline::previewMoveWithFixedStart(base, "p1", 2, 5'000'000);
+        QCOMPARE(moveForward.at(0).id, QString("p2"));
+        QCOMPARE(moveForward.at(1).id, QString("p1"));
+        QCOMPARE(moveForward.at(1).fixedStartUs.value_or(-1), 5'000'000);
+        QVERIFY(!moveForward.at(1).fixedEndUs.has_value());
+
+        const auto moveBackward = Timeline::previewMoveWithFixedStart(base, "p3", 0, 2'000'000);
+        QCOMPARE(moveBackward.at(0).id, QString("p3"));
+        QCOMPARE(moveBackward.at(0).fixedStartUs.value_or(-1), 2'000'000);
+
+        // FixedEnd-only and FixedStart pictures are ignored by previewMoveWithFixedStart.
+        QCOMPARE(Timeline::previewMoveWithFixedStart(base, "p5", 2, 5'000'000), base);
+        QCOMPARE(Timeline::previewMoveWithFixedStart(base, "p4", 0, 5'000'000), base);
+        QCOMPARE(Timeline::previewMoveWithFixedStart(base, "missing", 0, 5'000'000), base);
+        QCOMPARE(Timeline::previewMoveWithFixedStart(base, "p1", -1, 5'000'000), base);
+        QCOMPARE(Timeline::previewMoveWithFixedStart(base, "p1", 7, 5'000'000), base);
+
+        // Transfer Fixed Start onto a picture with both Fixed Start and Fixed End:
+        // p1 gets 10s fixed start, p4 loses fixed start while keeping 12s fixed end.
+        const auto transferredWithEnd = Timeline::previewFixedStartTransfer(base, "p1", 3);
+        QCOMPARE(transferredWithEnd.at(2).id, QString("p1"));
+        QCOMPARE(transferredWithEnd.at(2).fixedStartUs.value_or(-1), 10'000'000);
+        QVERIFY(!transferredWithEnd.at(2).fixedEndUs.has_value());
+        QCOMPARE(transferredWithEnd.at(3).id, QString("p4"));
+        QVERIFY(!transferredWithEnd.at(3).fixedStartUs.has_value());
+        QCOMPARE(transferredWithEnd.at(3).fixedEndUs.value_or(-1), 12'000'000);
+
+        // Transfer Fixed Start from a picture before target vs after target.
+        const QList<Timeline::Picture> afterTargetBase = {
+            {"a", "a.png", "A", 4'000'000, {}},
+            {"b", "b.png", "B", {}, {}},
+        };
+        const auto transferredBackward = Timeline::previewFixedStartTransfer(afterTargetBase, "b", 0);
+        QCOMPARE(transferredBackward.at(0).id, QString("b"));
+        QCOMPARE(transferredBackward.at(0).fixedStartUs.value_or(-1), 4'000'000);
+        QCOMPARE(transferredBackward.at(1).id, QString("a"));
+        QVERIFY(!transferredBackward.at(1).fixedStartUs.has_value());
+
+        // Guards: FixedEnd-only source, non-FixedStart target, self-target, invalid bounds.
+        QCOMPARE(Timeline::previewFixedStartTransfer(base, "p5", 3), base);
+        QCOMPARE(Timeline::previewFixedStartTransfer(base, "p4", 5), base);
+        QCOMPARE(Timeline::previewFixedStartTransfer(base, "p1", 1), base);
+        QCOMPARE(Timeline::previewFixedStartTransfer(base, "p6", 5), base);
+        QCOMPARE(Timeline::previewFixedStartTransfer(base, "p1", -1), base);
+        QCOMPARE(Timeline::previewFixedStartTransfer(base, "p1", 6), base);
+    }
+
+    void storyboardPlacesSongSeamsInsideContainingZonesBetweenBoundaryZonesAndAfterUnscheduledRows() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         const QString folder = dir.filePath("Slides");
@@ -942,10 +1000,11 @@ private slots:
         project.pictures = {
             {"a", "media/a.png", "A", {}, {}},
             {"b", "media/b.png", "B", {}, {}},
+            {"c", "media/c.png", "C", {}, {}},
         };
         project.soundtrack = {
-            {"media/one.wav", "One", 5'000'000},
-            {"media/two.wav", "Two", 5'000'000},
+            {"media/one.wav", "One", 6'000'000},
+            {"media/two.wav", "Two", 6'000'000},
         };
         QVERIFY(ProjectStore::save(project).isEmpty());
         FakeFilePicker picker;
@@ -953,38 +1012,118 @@ private slots:
         Backend backend(picker, settings);
         backend.openRecentProject(folder);
 
-        // Seam strictly inside a flexible zone appears after the zone, not before it.
+        // Seam strictly inside a flexible zone (6s inside 0..12s) sits inside that zone's segments
+        // between [A (0..4s), B (4..8s)] and [C (8..12s)], with slot = 2.
         QVariantList rows = backend.storyboard();
-        QCOMPARE(rows.size(), 2);
-        QCOMPARE(rows.at(0).toMap().value("kind").toString(), QString("zone"));
-        QCOMPARE(rows.at(0).toMap().value("timed").toBool(), true);
-        QCOMPARE(rows.at(0).toMap().value("startUs").toLongLong(), 0);
-        QCOMPARE(rows.at(0).toMap().value("endUs").toLongLong(), 10'000'000);
-        QCOMPARE(rows.at(1).toMap().value("kind").toString(), QString("seam"));
-        QCOMPARE(rows.at(1).toMap().value("timeUs").toLongLong(), 5'000'000);
+        QCOMPARE(rows.size(), 1);
+        const QVariantMap zone0 = rows.at(0).toMap();
+        QCOMPARE(zone0.value("kind").toString(), QString("zone"));
+        QCOMPARE(zone0.value("timed").toBool(), true);
+        QCOMPARE(zone0.value("startUs").toLongLong(), 0);
+        QCOMPARE(zone0.value("endUs").toLongLong(), 12'000'000);
+        const QVariantList segments = zone0.value("segments").toList();
+        QCOMPARE(segments.size(), 3);
+        QCOMPARE(segments.at(0).toMap().value("kind").toString(), QString("pictures"));
+        QCOMPARE(segments.at(0).toMap().value("pictures").toList().size(), 2);
+        QCOMPARE(segments.at(1).toMap().value("kind").toString(), QString("seam"));
+        QCOMPARE(segments.at(1).toMap().value("timeUs").toLongLong(), 6'000'000);
+        QCOMPARE(segments.at(1).toMap().value("slot").toInt(), 2);
+        QCOMPARE(segments.at(2).toMap().value("kind").toString(), QString("pictures"));
+        QCOMPARE(segments.at(2).toMap().value("pictures").toList().size(), 1);
+        QCOMPARE(segments.at(2).toMap().value("pictures").toList().at(0).toMap().value("id").toString(), QString("c"));
 
         // Seam on the boundary between two zones appears between Zone 1 and Zone 2.
-        backend.setFixedTime("b", true, 5'000'000);
+        backend.setFixedTime("b", true, 6'000'000);
         rows = backend.storyboard();
         QCOMPARE(rows.size(), 3);
         QCOMPARE(rows.at(0).toMap().value("kind").toString(), QString("zone"));
         QCOMPARE(rows.at(0).toMap().value("index").toInt(), 0);
-        QCOMPARE(rows.at(0).toMap().value("endUs").toLongLong(), 5'000'000);
+        QCOMPARE(rows.at(0).toMap().value("endUs").toLongLong(), 6'000'000);
         QCOMPARE(rows.at(1).toMap().value("kind").toString(), QString("seam"));
-        QCOMPARE(rows.at(1).toMap().value("timeUs").toLongLong(), 5'000'000);
+        QCOMPARE(rows.at(1).toMap().value("timeUs").toLongLong(), 6'000'000);
+        QCOMPARE(rows.at(1).toMap().value("slot").toInt(), 1);
         QCOMPARE(rows.at(2).toMap().value("kind").toString(), QString("zone"));
         QCOMPARE(rows.at(2).toMap().value("index").toInt(), 1);
-        QCOMPARE(rows.at(2).toMap().value("startUs").toLongLong(), 5'000'000);
+        QCOMPARE(rows.at(2).toMap().value("startUs").toLongLong(), 6'000'000);
 
         // Empty zones due to a timing conflict: unscheduled row appears before seam rows.
-        backend.setFixedTime("a", true, 6'000'000);
+        backend.setFixedTime("a", true, 7'000'000);
         QVERIFY(backend.timeline().zones.isEmpty());
         rows = backend.storyboard();
         QCOMPARE(rows.size(), 2);
         QCOMPARE(rows.at(0).toMap().value("kind").toString(), QString("zone"));
         QCOMPARE(rows.at(0).toMap().value("timed").toBool(), false);
         QCOMPARE(rows.at(1).toMap().value("kind").toString(), QString("seam"));
-        QCOMPARE(rows.at(1).toMap().value("timeUs").toLongLong(), 5'000'000);
+        QCOMPARE(rows.at(1).toMap().value("timeUs").toLongLong(), 6'000'000);
+    }
+
+    void backendDragWithFixedStartAndFixedStartTransferSupportPreviewCancelCommitAndUndo() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString folder = dir.filePath("Slides");
+        QVERIFY(QDir().mkdir(folder));
+        ProjectStore::Project project;
+        QVERIFY(ProjectStore::create(folder, project).isEmpty());
+        project.pictures = {
+            {"p1", "media/p1.png", "P1", {}, {}},
+            {"p2", "media/p2.png", "P2", {}, {}},
+            {"p3", "media/p3.png", "P3", {}, {}},
+        };
+        project.soundtrack = {
+            {"media/one.wav", "One", 6'000'000},
+            {"media/two.wav", "Two", 6'000'000},
+        };
+        QVERIFY(ProjectStore::save(project).isEmpty());
+        FakeFilePicker picker;
+        QSettings settings(dir.filePath("settings.ini"), QSettings::IniFormat);
+        Backend backend(picker, settings);
+        backend.openRecentProject(folder);
+
+        // Dragging flexible P1 onto Song Seam (slot 2, 6s) live-previews P2: 0..6s, P1: 6..9s, P3: 9..12s.
+        QVERIFY(backend.beginPictureDrag("p1"));
+        backend.previewPictureDragWithFixedStart(2, 6'000'000);
+        QCOMPARE(backend.pictureInsertionSlot(), 2);
+        QCOMPARE(backend.pictureDragPreview().value("p2").toMap().value("startUs").toLongLong(), 0);
+        QCOMPARE(backend.pictureDragPreview().value("p2").toMap().value("endUs").toLongLong(), 6'000'000);
+        QCOMPARE(backend.pictureDragPreview().value("p1").toMap().value("startUs").toLongLong(), 6'000'000);
+        QCOMPARE(backend.pictureDragPreview().value("p1").toMap().value("endUs").toLongLong(), 9'000'000);
+        QCOMPARE(backend.pictureDragPreview().value("p3").toMap().value("startUs").toLongLong(), 9'000'000);
+
+        // Cancel restores pre-drag state without modifying project.
+        backend.cancelPictureDrag();
+        QCOMPARE(backend.pictureInsertionSlot(), -1);
+        QVERIFY(!backend.project().pictures.at(0).fixedStartUs.has_value());
+
+        // Commit saves [P2, P1(6s), P3] and supports undo/redo.
+        QVERIFY(backend.beginPictureDrag("p1"));
+        backend.previewPictureDragWithFixedStart(2, 6'000'000);
+        backend.commitPictureDrag();
+        QCOMPARE(backend.project().pictures.at(0).id, QString("p2"));
+        QCOMPARE(backend.project().pictures.at(1).id, QString("p1"));
+        QCOMPARE(backend.project().pictures.at(1).fixedStartUs.value_or(-1), 6'000'000);
+        QCOMPARE(backend.project().pictures.at(2).id, QString("p3"));
+
+        // Transfer Fixed Start from P1 (slot 1) to P2 (slot 0) via left-half drop.
+        backend.setFixedTime("p1", false, 10'000'000);
+        QVERIFY(backend.beginPictureDrag("p2"));
+        backend.previewFixedStartTransferDrag(1);
+        QCOMPARE(backend.pictureDragPreview().value("p2").toMap().value("startUs").toLongLong(), 6'000'000);
+        QCOMPARE(backend.pictureDragPreview().value("p2").toMap().value("endUs").toLongLong(), 8'000'000);
+        QCOMPARE(backend.pictureDragPreview().value("p1").toMap().value("startUs").toLongLong(), 8'000'000);
+        QCOMPARE(backend.pictureDragPreview().value("p1").toMap().value("endUs").toLongLong(), 10'000'000);
+        backend.commitPictureDrag();
+        QCOMPARE(backend.project().pictures.at(0).id, QString("p2"));
+        QCOMPARE(backend.project().pictures.at(0).fixedStartUs.value_or(-1), 6'000'000);
+        QCOMPARE(backend.project().pictures.at(1).id, QString("p1"));
+        QVERIFY(!backend.project().pictures.at(1).fixedStartUs.has_value());
+        QCOMPARE(backend.project().pictures.at(1).fixedEndUs.value_or(-1), 10'000'000);
+
+        backend.undo();
+        QCOMPARE(backend.project().pictures.at(0).id, QString("p2"));
+        QVERIFY(!backend.project().pictures.at(0).fixedStartUs.has_value());
+        QCOMPARE(backend.project().pictures.at(1).fixedStartUs.value_or(-1), 6'000'000);
+        backend.redo();
+        QCOMPARE(backend.project().pictures.at(0).fixedStartUs.value_or(-1), 6'000'000);
     }
 
     void exportRequiresPicturesSoundtrackAndNoTimingConflicts() {
@@ -1837,6 +1976,311 @@ private slots:
         QVERIFY(!item(workspace, "snapFixedEnd")->isEnabled());
         QVERIFY(item(workspace, "fixedEndCheck")->property("checked").toBool());
         QCOMPARE(item(workspace, "fixedEndTime")->property("text").toString(), QString("2.5"));
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+        QCoreApplication::removeTranslator(&translator);
+    }
+
+    void storyboardAllowsDraggingAcrossSongSeamsIntoEmptyZonesAndTransferringFixedStarts() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString folder = dir.filePath("Slides");
+        QVERIFY(QDir().mkdir(folder));
+
+        QImage image(16, 9, QImage::Format_RGB32);
+        image.fill(Qt::red);
+        const QString p1File = dir.filePath("P1.png");
+        const QString p2File = dir.filePath("P2.png");
+        const QString p3File = dir.filePath("P3.png");
+        QVERIFY(image.save(p1File, "PNG"));
+        image.fill(Qt::green);
+        QVERIFY(image.save(p2File, "PNG"));
+        image.fill(Qt::blue);
+        QVERIFY(image.save(p3File, "PNG"));
+
+        const QString songOne = dir.filePath("One.wav");
+        const QString songTwo = dir.filePath("Two.wav");
+        QVERIFY(write(songOne, "one"));
+        QVERIFY(write(songTwo, "two"));
+
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        QSettings settings(dir.filePath("settings.ini"), QSettings::IniFormat);
+        FakeFilePicker picker;
+        FakeMediaProcessRunner runner;
+        Backend backend(picker, settings, runner);
+
+        picker.folder = folder;
+        backend.newProject();
+        backend.importPictureUrls({QUrl::fromLocalFile(p1File), QUrl::fromLocalFile(p2File), QUrl::fromLocalFile(p3File)});
+        backend.importSongUrls({QUrl::fromLocalFile(songOne), QUrl::fromLocalFile(songTwo)});
+        QTRY_COMPARE(runner.probes.size(), 1);
+        runner.completeProbe(60'000'000);
+        QTRY_COMPARE(runner.probes.size(), 1);
+        runner.completeProbe(60'000'000);
+
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        window->resize(1024, 1400);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+
+        auto *workspace = item(window->contentItem(), "workspace");
+        QVERIFY(workspace && workspace->isVisible());
+
+        // 1. With 2 songs (0..1:00, 1:00..2:00) and 3 flexible Pictures, Song Seam 0 renders
+        // inside storyboardZone0 vertically between [P1, P2] above and [P3] below.
+        auto *zone0 = item(workspace, "storyboardZone0");
+        auto *seamDrop0 = item(workspace, "songSeamDrop0");
+        auto *card0 = item(workspace, "pictureCard0");
+        auto *card1 = item(workspace, "pictureCard1");
+        auto *card2 = item(workspace, "pictureCard2");
+        QVERIFY(zone0 && seamDrop0 && card0 && card1 && card2);
+        QTRY_VERIFY(zone0->height() > 0 && seamDrop0->height() > 0 && card0->height() > 0 && card2->height() > 0);
+        QVERIFY(seamDrop0->mapToItem(zone0, QPointF(0, 0)).y() >= 0);
+        QVERIFY(seamDrop0->mapToItem(zone0, QPointF(0, seamDrop0->height())).y() <= zone0->height());
+        QVERIFY(card0->mapToScene(QPointF(0, card0->height())).y() <= seamDrop0->mapToScene(QPointF(0, 0)).y() + 1);
+        QVERIFY(card1->mapToScene(QPointF(0, card1->height())).y() <= seamDrop0->mapToScene(QPointF(0, 0)).y() + 1);
+        QVERIFY(card2->mapToScene(QPointF(0, 0)).y() >= seamDrop0->mapToScene(QPointF(0, seamDrop0->height())).y() - 1);
+
+        auto dragItemTo = [&](QQuickItem *handle, const QPoint &destination) {
+            const QPoint origin = handle->mapToScene(QPointF(handle->width() / 2.0, 20.0)).toPoint();
+            QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, origin);
+            QTest::mouseMove(window, destination);
+        };
+
+        // 2. Drag fully flexible P1 onto songSeamDrop0 -> highlights seam, hides card insertion bars,
+        // previews timing, commits [P2, P1(1:00), P3], and supports undo/redo.
+        const QString p1Id = backend.project().pictures.at(0).id;
+        const QString p2Id = backend.project().pictures.at(1).id;
+        const QString p3Id = backend.project().pictures.at(2).id;
+        const QPoint seamCenter = seamDrop0->mapToScene(QPointF(seamDrop0->width() / 2.0, seamDrop0->height() / 2.0)).toPoint();
+        dragItemTo(item(workspace, "pictureDragHandle0"), seamCenter);
+        QTRY_COMPARE(backend.draggedPictureId(), p1Id);
+        QTRY_VERIFY(seamDrop0->property("dropHighlighted").toBool());
+        QVERIFY(!item(workspace, "pictureInsertion0")->isVisible());
+        QVERIFY(!item(workspace, "pictureInsertion1")->isVisible());
+        QVERIFY(!item(workspace, "pictureInsertion2")->isVisible());
+        QCOMPARE(backend.pictureDragPreview().value(p2Id).toMap().value("endUs").toLongLong(), 60'000'000);
+        QCOMPARE(backend.pictureDragPreview().value(p1Id).toMap().value("startUs").toLongLong(), 60'000'000);
+        QCOMPARE(backend.pictureDragPreview().value(p1Id).toMap().value("endUs").toLongLong(), 90'000'000);
+        QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, seamCenter);
+        QTRY_COMPARE(backend.draggedPictureId(), QString());
+        QCOMPARE(backend.project().pictures.at(0).id, p2Id);
+        QCOMPARE(backend.project().pictures.at(1).id, p1Id);
+        QCOMPARE(backend.project().pictures.at(1).fixedStartUs.value_or(-1), 60'000'000);
+        QCOMPARE(backend.project().pictures.at(2).id, p3Id);
+        QVERIFY(item(workspace, "songSeamDrop0"));
+        QVERIFY(!item(workspace, "songSeamDrop0")->property("dropHighlighted").toBool());
+
+        backend.undo();
+        QTRY_COMPARE(backend.project().pictures.at(0).id, p1Id);
+        QVERIFY(!backend.project().pictures.at(0).fixedStartUs.has_value());
+        backend.redo();
+        QTRY_COMPARE(backend.project().pictures.at(1).id, p1Id);
+
+        // 3. Drag Fixed Start + Fixed End Picture (0:00..0:10) onto songSeamDrop0 -> moves to 1:00..1:10.
+        backend.setFixedTime(p1Id, true, 80'000'000);
+        backend.setFixedTime(p2Id, true, 0);
+        backend.setFixedTime(p2Id, false, 10'000'000);
+        QTRY_COMPARE(item(workspace, "pictureName0")->property("text").toString(), QString("P2.png"));
+        QTRY_COMPARE(item(workspace, "pictureTime0")->property("text").toString(), QString("0:00 – 0:10"));
+        QTRY_VERIFY(item(workspace, "storyboardZone2") && item(workspace, "songSeamDrop0"));
+        QTRY_VERIFY(item(workspace, "storyboardZone1")->mapToScene(QPointF(0, 0)).y()
+                    > item(workspace, "storyboardZone0")->mapToScene(QPointF(0, item(workspace, "storyboardZone0")->height())).y());
+        QTRY_VERIFY(item(workspace, "storyboardZone2")->mapToScene(QPointF(0, 0)).y()
+                    > item(workspace, "storyboardZone1")->mapToScene(QPointF(0, item(workspace, "storyboardZone1")->height())).y());
+        auto *seamForPinned = item(workspace, "songSeamDrop0");
+        QTRY_VERIFY(seamForPinned->height() > 0 && seamForPinned->width() > 0);
+        const QPoint seamForPinnedCenter = seamForPinned->mapToScene(
+            QPointF(seamForPinned->width() / 2.0, seamForPinned->height() / 2.0)).toPoint();
+        dragItemTo(item(workspace, "pictureDragHandle0"), seamForPinnedCenter);
+        QTRY_COMPARE(backend.draggedPictureId(), p2Id);
+        QTRY_VERIFY(seamForPinned->property("dropHighlighted").toBool());
+        QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, seamForPinnedCenter);
+        QTRY_COMPARE(backend.draggedPictureId(), QString());
+        QCOMPARE(backend.project().pictures.at(0).id, p2Id);
+        QCOMPARE(backend.project().pictures.at(0).fixedStartUs.value_or(-1), 60'000'000);
+        QCOMPARE(backend.project().pictures.at(0).fixedEndUs.value_or(-1), 70'000'000);
+
+        // 4. Empty Zone 0 (0..1:00) is visible; dragging flexible P3 onto it highlights the Empty Zone
+        // and sets P3's Fixed Start = 0:00.
+        QTRY_VERIFY(item(workspace, "blackZone0") && item(workspace, "blackZone0")->isVisible());
+        QTRY_COMPARE(item(workspace, "pictureName2")->property("text").toString(), QString("P3.png"));
+        QTRY_VERIFY(item(workspace, "pictureCard2")->mapToScene(QPointF(0, 0)).y()
+                    > item(workspace, "blackZone0")->mapToScene(QPointF(0, item(workspace, "blackZone0")->height())).y());
+        auto *emptyZone0 = item(workspace, "storyboardZone0");
+        auto *blackZone0 = item(workspace, "blackZone0");
+        const QPoint blackCenter = blackZone0->mapToScene(
+            QPointF(blackZone0->width() / 2.0, blackZone0->height() / 2.0)).toPoint();
+        dragItemTo(item(workspace, "pictureDragHandle2"), blackCenter);
+        QTRY_COMPARE(backend.draggedPictureId(), p3Id);
+        QTRY_VERIFY(emptyZone0->property("dropHighlighted").toBool());
+        QVERIFY(!item(workspace, "pictureInsertion0")->isVisible());
+        QVERIFY(!item(workspace, "pictureInsertion1")->isVisible());
+        QVERIFY(!item(workspace, "pictureInsertion2")->isVisible());
+        QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, blackCenter);
+        QTRY_COMPARE(backend.draggedPictureId(), QString());
+        QCOMPARE(backend.project().pictures.at(0).id, p3Id);
+        QCOMPARE(backend.project().pictures.at(0).fixedStartUs.value_or(-1), 0);
+
+        // 5. Drag flexible P3 (clear its Fixed Start first) onto left half of P2 (60s..70s):
+        // transfers Fixed Start = 60s to P3 and clears Fixed Start on P2, preserving P2's Fixed End = 70s.
+        backend.toggleFixedTime(p3Id, true, false);
+        QTRY_COMPARE(item(workspace, "pictureName0")->property("text").toString(), QString("P3.png"));
+        QTRY_COMPARE(item(workspace, "pictureName1")->property("text").toString(), QString("P2.png"));
+        QTRY_COMPARE(item(workspace, "pictureTime1")->property("text").toString(), QString("1:00 – 1:10"));
+        QTRY_VERIFY(item(workspace, "pictureCard1")->mapToScene(QPointF(0, 0)).y()
+                    > item(workspace, "pictureCard0")->mapToScene(QPointF(0, item(workspace, "pictureCard0")->height())).y());
+        auto *p2Card = item(workspace, "pictureCard1");
+        const QPoint p2LeftHalf = p2Card->mapToScene(QPointF(10.0, p2Card->height() / 2.0)).toPoint();
+        dragItemTo(item(workspace, "pictureDragHandle0"), p2LeftHalf);
+        QTRY_COMPARE(backend.draggedPictureId(), p3Id);
+        QTRY_COMPARE(backend.pictureDragPreview().value(p3Id).toMap().value("startUs").toLongLong(), 60'000'000);
+        QCOMPARE(backend.pictureDragPreview().value(p3Id).toMap().value("endUs").toLongLong(), 65'000'000);
+        QCOMPARE(backend.pictureDragPreview().value(p2Id).toMap().value("startUs").toLongLong(), 65'000'000);
+        QCOMPARE(backend.pictureDragPreview().value(p2Id).toMap().value("endUs").toLongLong(), 70'000'000);
+        QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, p2LeftHalf);
+        QTRY_COMPARE(backend.draggedPictureId(), QString());
+        QCOMPARE(backend.project().pictures.at(0).id, p3Id);
+        QCOMPARE(backend.project().pictures.at(0).fixedStartUs.value_or(-1), 60'000'000);
+        QCOMPARE(backend.project().pictures.at(1).id, p2Id);
+        QVERIFY(!backend.project().pictures.at(1).fixedStartUs.has_value());
+        QCOMPARE(backend.project().pictures.at(1).fixedEndUs.value_or(-1), 70'000'000);
+
+        // Also test transfer onto Fixed Start target without Fixed End (P1 at slot 2, Fixed Start = 80s).
+        backend.toggleFixedTime(p2Id, false, false);
+        QTRY_COMPARE(item(workspace, "pictureName2")->property("text").toString(), QString("P1.png"));
+        QTRY_COMPARE(item(workspace, "pictureTime2")->property("text").toString(), QString("1:20 – 2:00"));
+        QTRY_VERIFY(item(workspace, "pictureCard2")->mapToScene(QPointF(0, 0)).y()
+                    > item(workspace, "pictureCard1")->mapToScene(QPointF(0, item(workspace, "pictureCard1")->height())).y());
+        auto *p1Card = item(workspace, "pictureCard2");
+        const QPoint p1LeftHalf = p1Card->mapToScene(QPointF(10.0, p1Card->height() / 2.0)).toPoint();
+        dragItemTo(item(workspace, "pictureDragHandle1"), p1LeftHalf);
+        QTRY_COMPARE(backend.draggedPictureId(), p2Id);
+        QTRY_COMPARE(backend.pictureDragPreview().value(p2Id).toMap().value("startUs").toLongLong(), 80'000'000);
+        QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, p1LeftHalf);
+        QTRY_COMPARE(backend.draggedPictureId(), QString());
+        QCOMPARE(backend.project().pictures.at(1).id, p2Id);
+        QCOMPARE(backend.project().pictures.at(1).fixedStartUs.value_or(-1), 80'000'000);
+        QCOMPARE(backend.project().pictures.at(2).id, p1Id);
+        QVERIFY(!backend.project().pictures.at(2).fixedStartUs.has_value());
+
+        // 6. FixedEnd-only Picture does NOT auto-set or transfer Fixed Start on Song Seam, Empty Zone, or left-half drop.
+        auto pictureById = [&](const QString &id) -> ProjectStore::Picture {
+            for (const auto &pic : backend.project().pictures) {
+                if (pic.id == id)
+                    return pic;
+            }
+            return {};
+        };
+        backend.toggleFixedTime(p3Id, true, false);
+        backend.setFixedTime(p3Id, false, 40'000'000); // P3 is FixedEnd-only (0..40s), Empty Zone 1 is 40s..80s.
+        QTRY_COMPARE(item(workspace, "pictureTime0")->property("text").toString(), QString("0:00 – 0:40"));
+        QTRY_VERIFY(item(workspace, "songSeamDrop0") && item(workspace, "songSeamDrop0")->height() > 0);
+        QTRY_VERIFY(item(workspace, "songSeamDrop0")->mapToScene(QPointF(0, 0)).y()
+                    > item(workspace, "pictureCard0")->mapToScene(QPointF(0, item(workspace, "pictureCard0")->height())).y());
+        auto *seamDropFixedEnd = item(workspace, "songSeamDrop0");
+        const QPoint seamFixedEndPt = seamDropFixedEnd->mapToScene(
+            QPointF(seamDropFixedEnd->width() / 2.0, seamDropFixedEnd->height() / 2.0)).toPoint();
+        dragItemTo(item(workspace, "pictureDragHandle0"), seamFixedEndPt);
+        QTRY_COMPARE(backend.draggedPictureId(), p3Id);
+        QVERIFY(!seamDropFixedEnd->property("dropHighlighted").toBool());
+        QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, seamFixedEndPt);
+        QTRY_COMPARE(backend.draggedPictureId(), QString());
+        QVERIFY(!pictureById(p3Id).fixedStartUs.has_value());
+        if (backend.project().pictures.at(0).id != p3Id)
+            backend.undo();
+
+        QTRY_VERIFY(item(workspace, "blackZone1") && item(workspace, "blackZone1")->isVisible());
+        QTRY_VERIFY(item(workspace, "blackZone1")->mapToScene(QPointF(0, 0)).y()
+                    > item(workspace, "pictureCard0")->mapToScene(QPointF(0, item(workspace, "pictureCard0")->height())).y());
+        auto *emptyZone1 = item(workspace, "storyboardZone1");
+        auto *blackZone1 = item(workspace, "blackZone1");
+        const QPoint black1Pt = blackZone1->mapToScene(
+            QPointF(blackZone1->width() / 2.0, blackZone1->height() / 2.0)).toPoint();
+        dragItemTo(item(workspace, "pictureDragHandle0"), black1Pt);
+        QTRY_COMPARE(backend.draggedPictureId(), p3Id);
+        QVERIFY(!emptyZone1->property("dropHighlighted").toBool());
+        QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, black1Pt);
+        QTRY_COMPARE(backend.draggedPictureId(), QString());
+        QVERIFY(!pictureById(p3Id).fixedStartUs.has_value());
+        if (backend.project().pictures.at(0).id != p3Id)
+            backend.undo();
+
+        QTRY_COMPARE(item(workspace, "pictureName1")->property("text").toString(), QString("P2.png"));
+        QTRY_VERIFY(item(workspace, "pictureCard1")->mapToScene(QPointF(0, 0)).y()
+                    > item(workspace, "pictureCard0")->mapToScene(QPointF(0, item(workspace, "pictureCard0")->height())).y());
+        auto *p2CardAfter = item(workspace, "pictureCard1");
+        const QPoint p2LeftPt = p2CardAfter->mapToScene(QPointF(10.0, p2CardAfter->height() / 2.0)).toPoint();
+        dragItemTo(item(workspace, "pictureDragHandle0"), p2LeftPt);
+        QTRY_COMPARE(backend.draggedPictureId(), p3Id);
+        QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, p2LeftPt);
+        QTRY_COMPARE(backend.draggedPictureId(), QString());
+        QVERIFY(!pictureById(p3Id).fixedStartUs.has_value());
+        QCOMPARE(pictureById(p2Id).fixedStartUs.value_or(-1), 80'000'000);
+        if (backend.project().pictures.at(0).id != p3Id)
+            backend.undo();
+
+        // 7. Hovering empty area below the last Song Seam highlights it and sets Fixed Start to the seam.
+        backend.toggleFixedTime(p3Id, false, false);
+        backend.removePicture(p1Id);
+        backend.setFixedTime(p2Id, true, 50'000'000);
+        QTRY_COMPARE(item(workspace, "pictureName0")->property("text").toString(), QString("P3.png"));
+        QTRY_COMPARE(item(workspace, "pictureTime1")->property("text").toString(), QString("0:50 – 2:00"));
+        QTRY_VERIFY(item(workspace, "pictureCard1")->mapToScene(QPointF(0, 0)).y()
+                    > item(workspace, "pictureCard0")->mapToScene(QPointF(0, item(workspace, "pictureCard0")->height())).y());
+        QTRY_VERIFY(item(workspace, "songSeamDrop0") && item(workspace, "songSeamDrop0")->height() > 0);
+        QTRY_VERIFY(item(workspace, "songSeamDrop0")->mapToScene(QPointF(0, 0)).y()
+                    > item(workspace, "pictureCard1")->mapToScene(QPointF(0, item(workspace, "pictureCard1")->height())).y());
+        auto *bottomSeam = item(workspace, "songSeamDrop0");
+        auto *storyboardItem = item(workspace, "storyboard");
+        const QPoint belowSeam = QPoint(
+            bottomSeam->mapToScene(QPointF(bottomSeam->width() / 2.0, 0)).toPoint().x(),
+            storyboardItem->mapToScene(QPointF(0, storyboardItem->height() - 25.0)).toPoint().y());
+        QVERIFY(belowSeam.y() > bottomSeam->mapToScene(QPointF(0, bottomSeam->height())).y() + 5);
+        dragItemTo(item(workspace, "pictureDragHandle0"), belowSeam);
+        QTRY_COMPARE(backend.draggedPictureId(), p3Id);
+        QTRY_VERIFY(bottomSeam->property("dropHighlighted").toBool());
+        QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, belowSeam);
+        QTRY_COMPARE(backend.draggedPictureId(), QString());
+        QCOMPARE(backend.project().pictures.at(1).id, p3Id);
+        QCOMPARE(backend.project().pictures.at(1).fixedStartUs.value_or(-1), 60'000'000);
+
+        // 8. Hovering below a trailing Empty Zone that contains the last Song Seam also targets that seam.
+        backend.toggleFixedTime(p2Id, true, false);
+        backend.toggleFixedTime(p3Id, true, false);
+        backend.setFixedTime(p3Id, false, 30'000'000); // [P2(flex), P3(-, 30s)] -> Zone 0 (0..30s), Empty Zone 1 (30..120s with seam 60s).
+        QTRY_COMPARE(item(workspace, "pictureName0")->property("text").toString(), QString("P2.png"));
+        QTRY_VERIFY(item(workspace, "storyboardZone1") && item(workspace, "songSeamDrop0"));
+        QTRY_VERIFY(item(workspace, "storyboardZone1")->mapToScene(QPointF(0, 0)).y()
+                    > item(workspace, "storyboardZone0")->mapToScene(QPointF(0, item(workspace, "storyboardZone0")->height())).y());
+        auto *trailingEmpty = item(workspace, "storyboardZone1");
+        auto *seamInEmpty = item(workspace, "songSeamDrop0");
+        const QPoint belowEmptyZone = QPoint(
+            seamInEmpty->mapToScene(QPointF(seamInEmpty->width() / 2.0, 0)).toPoint().x(),
+            trailingEmpty->mapToScene(QPointF(0, trailingEmpty->height())).toPoint().y() + 20);
+        QVERIFY(belowEmptyZone.y() < storyboardItem->mapToScene(QPointF(0, storyboardItem->height())).y());
+        dragItemTo(item(workspace, "pictureDragHandle0"), belowEmptyZone);
+        QTRY_COMPARE(backend.draggedPictureId(), p2Id);
+        QTRY_VERIFY(seamInEmpty->property("dropHighlighted").toBool());
+        QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, belowEmptyZone);
+        QTRY_COMPARE(backend.draggedPictureId(), QString());
+        QCOMPARE(backend.project().pictures.at(1).id, p2Id);
+        QCOMPARE(backend.project().pictures.at(1).fixedStartUs.value_or(-1), 60'000'000);
+
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);
     }
