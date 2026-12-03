@@ -95,8 +95,8 @@ Item {
 
             ColumnLayout {
                 id: dock
-                Layout.minimumWidth: 310
-                Layout.maximumWidth: 310
+                Layout.minimumWidth: 340
+                Layout.maximumWidth: 340
                 Layout.fillHeight: true
                 spacing: 16
 

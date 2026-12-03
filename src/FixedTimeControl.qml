@@ -33,7 +33,7 @@ RowLayout {
 
         objectName: control.start ? "fixedStartTime" : "fixedEndTime"
         Layout.fillWidth: true
-        Layout.minimumWidth: 58
+        Layout.minimumWidth: 48
         text: control.displayTime
         enabled: control.canEditTiming && control.fixed
         Accessible.name: qsTr("%1 in seconds").arg(control.title)
@@ -67,6 +67,8 @@ RowLayout {
         id: snap
         objectName: control.start ? "snapFixedStart" : "snapFixedEnd"
         text: qsTr("Snap")
+        leftPadding: 10
+        rightPadding: 10
         Accessible.name: control.start ? qsTr("Snap Fixed Start to Song Seam") : qsTr("Snap Fixed End to Song Seam")
         enabled: control.canEditTiming && control.pictureId !== "" && backend.songSeams.length > 0
         Material.roundedScale: theme.radius
