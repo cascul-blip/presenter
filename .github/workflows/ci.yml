@@ -36,10 +36,10 @@ jobs:
         run: |
           export XDG_RUNTIME_DIR="$(mktemp -d)"
           audio_dir="$(mktemp -d)"
+          chmod 755 "$audio_dir"
+          chown nobody:nobody "$audio_dir"
           export PULSE_SERVER="unix:$audio_dir/native"
-          pulseaudio --daemonize=yes --disallow-exit --exit-idle-time=-1 --use-pid-file=no -n \
-            --load="module-native-protocol-unix socket=$audio_dir/native auth-anonymous=1" \
-            --load="module-null-sink sink_name=presenter_ci"
+          su -s /bin/bash nobody -c "HOME='$audio_dir' XDG_RUNTIME_DIR='$audio_dir' pulseaudio --daemonize=yes --disallow-exit --exit-idle-time=-1 --use-pid-file=no -n --load='module-native-protocol-unix socket=$audio_dir/native auth-anonymous=1' --load='module-null-sink sink_name=presenter_ci'"
           pactl get-default-sink
           ctest --test-dir build --output-on-failure --no-tests=error
       - name: Verify installed launcher files
@@ -92,7 +92,16 @@ jobs:
             -DBUILD_TESTING=ON -DPRESENTER_FAIL_ON_TEST_SKIP=ON
           cmake --build build --config Release --parallel 2
       - name: Run all tests offscreen
-        run: ctest --test-dir build -C Release --output-on-failure --no-tests=error
+        run: |
+          ctest --test-dir build -C Release --output-on-failure --no-tests=error
+          if ($LASTEXITCODE -ne 0) {
+              $log = Join-Path $env:RUNNER_TEMP 'presenter_tests.log'
+              & build/Release/presenter_tests.exe -o "$log,txt"
+              $code = $LASTEXITCODE
+              Write-Host "presenter_tests exit code: $code"
+              if (Test-Path $log) { Get-Content $log }
+              exit $code
+          }
       - name: Assemble and verify the portable bundle
         run: ./.github/scripts/package-windows.ps1
       - uses: actions/upload-artifact@v4
