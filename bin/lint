@@ -1,0 +1,14 @@
+#!/bin/bash
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+qmllint="$(command -v qmllint || command -v qmllint6 || true)"
+if [ -z "$qmllint" ] && [ -x /usr/lib/qt6/bin/qmllint ]; then
+  qmllint=/usr/lib/qt6/bin/qmllint
+fi
+if [ -z "$qmllint" ]; then
+  echo "qmllint not found" >&2
+  exit 1
+fi
+
+"$qmllint" --max-warnings 0 --unqualified disable --missing-property disable "$root"/src/*.qml

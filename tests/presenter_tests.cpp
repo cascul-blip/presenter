@@ -136,6 +136,26 @@ void typeText(QQuickWindow *window, const QString &text) {
     }
 }
 
+void clickItem(QQuickWindow *window, QQuickItem *root, const QString &name) {
+    // A delegate exists before Qt Quick positions its children.
+    QSignalSpy frames(window, &QQuickWindow::frameSwapped);
+    window->update();
+    QTRY_VERIFY(!frames.isEmpty());
+    auto *target = item(root, name);
+    QVERIFY(target && target->isVisible());
+    for (auto *ancestor = target->parentItem(); ancestor; ancestor = ancestor->parentItem()) {
+        const QVariant contentY = ancestor->property("contentY");
+        if (!contentY.isValid())
+            continue;
+        const qreal controlY = target->mapToItem(ancestor, {0, target->height() / 2}).y();
+        const qreal extent = ancestor->property("contentHeight").toReal();
+        ancestor->setProperty("contentY", qBound(0.0, contentY.toReal() + controlY - ancestor->height() / 2,
+                                                 qMax(0.0, extent - ancestor->height())));
+    }
+    const QPoint center = target->mapToScene(QPointF(target->width() / 2, target->height() / 2)).toPoint();
+    QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, center);
+}
+
 #ifdef Q_OS_LINUX
 // A hyprctl that answers with response.json beside it and counts its calls.
 QString fakeHyprctl(const QString &directory) {
@@ -1567,6 +1587,20 @@ private slots:
         for (const QString &key : english.keys())
             if (!used.contains(key))
                 problems << "in en.json but no source translates it: " + key;
+        QFile englishFile(sources + "/i18n/en.json");
+        QVERIFY(englishFile.open(QIODevice::ReadOnly));
+        static const QRegularExpression keyLine("^    (\"((?:[^\"\\\\]|\\\\.)+)\"):");
+        QString previousKey;
+        const QStringList lines = QString::fromUtf8(englishFile.readAll()).split('\n');
+        for (const QString &line : lines) {
+            const auto match = keyLine.match(line);
+            if (!match.hasMatch())
+                continue;
+            const QString key = QJsonDocument::fromJson("[" + match.captured(1).toUtf8() + "]").array().first().toString();
+            if (!previousKey.isEmpty() && !(previousKey < key))
+                problems << "not in alphabetical order in en.json: " + key;
+            previousKey = key;
+        }
         QVERIFY2(problems.isEmpty(), qPrintable(problems.join('\n')));
     }
 
@@ -1777,25 +1811,7 @@ private slots:
         QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, recentCenter);
         QTRY_VERIFY(workspace->isVisible());
 
-        auto click = [&](const QString &name) {
-            // A delegate exists before Qt Quick positions its children.
-            QSignalSpy frames(window, &QQuickWindow::frameSwapped);
-            window->update();
-            QTRY_VERIFY(!frames.isEmpty());
-            auto *button = item(workspace, name);
-            QVERIFY(button && button->isVisible());
-            for (auto *ancestor = button->parentItem(); ancestor; ancestor = ancestor->parentItem()) {
-                const QVariant contentY = ancestor->property("contentY");
-                if (!contentY.isValid())
-                    continue;
-                const qreal controlY = button->mapToItem(ancestor, {0, button->height() / 2}).y();
-                const qreal extent = ancestor->property("contentHeight").toReal();
-                ancestor->setProperty("contentY", qBound(0.0, contentY.toReal() + controlY - ancestor->height() / 2,
-                                                         qMax(0.0, extent - ancestor->height())));
-            }
-            const QPoint center = button->mapToScene(QPointF(button->width() / 2, button->height() / 2)).toPoint();
-            QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, center);
-        };
+        auto click = [&](const QString &name) { clickItem(window, workspace, name); };
         QImage opening(16, 9, QImage::Format_RGB32);
         opening.fill(Qt::blue);
         const QString picture = dir.filePath("Opening.PNG");
@@ -2373,24 +2389,7 @@ private slots:
         backend.seekPreview(625'000);
         QTRY_COMPARE(previewTime->property("text").toString(), QString("00:00.6 / 00:01.3"));
 
-        auto click = [&](const QString &name) {
-            QSignalSpy frames(window, &QQuickWindow::frameSwapped);
-            window->update();
-            QTRY_VERIFY(!frames.isEmpty());
-            auto *target = item(workspace, name);
-            QVERIFY(target && target->isVisible());
-            for (auto *ancestor = target->parentItem(); ancestor; ancestor = ancestor->parentItem()) {
-                const QVariant contentY = ancestor->property("contentY");
-                if (!contentY.isValid())
-                    continue;
-                const qreal controlY = target->mapToItem(ancestor, {0, target->height() / 2}).y();
-                const qreal extent = ancestor->property("contentHeight").toReal();
-                ancestor->setProperty("contentY", qBound(0.0, contentY.toReal() + controlY - ancestor->height() / 2,
-                                                         qMax(0.0, extent - ancestor->height())));
-            }
-            const QPoint center = target->mapToScene(QPointF(target->width() / 2, target->height() / 2)).toPoint();
-            QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, center);
-        };
+        auto click = [&](const QString &name) { clickItem(window, workspace, name); };
 
         click("pictureDragHandle0");
         QTRY_VERIFY(item(workspace, "fixedEndTime"));
