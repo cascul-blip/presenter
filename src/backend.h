@@ -22,6 +22,7 @@ class Backend : public QObject {
     Q_PROPERTY(bool importingSongs READ importingSongs NOTIFY importingSongsChanged)
     Q_PROPERTY(QVariantList pictures READ pictures NOTIFY timelineChanged)
     Q_PROPERTY(QVariantList storyboard READ storyboard NOTIFY timelineChanged)
+    Q_PROPERTY(bool exportReady READ exportReady NOTIFY timelineChanged)
     Q_PROPERTY(int pictureInsertionSlot READ pictureInsertionSlot NOTIFY pictureDragChanged)
     Q_PROPERTY(QVariantMap pictureDragPreview READ pictureDragPreview NOTIFY pictureDragChanged)
     Q_PROPERTY(QString draggedPictureId READ draggedPictureId NOTIFY pictureDragChanged)
@@ -46,6 +47,7 @@ public:
     const Timeline::Derived &timeline() const { return m_timeline; }
     QVariantList pictures() const;
     QVariantList storyboard() const;
+    bool exportReady() const;
     int pictureInsertionSlot() const { return m_pictureDrag ? m_pictureDrag->slot : -1; }
     QVariantMap pictureDragPreview() const { return m_pictureDrag ? m_pictureDrag->preview : QVariantMap{}; }
     QString draggedPictureId() const { return m_pictureDrag ? m_pictureDrag->pictureId : QString{}; }
@@ -63,8 +65,12 @@ public:
     Q_INVOKABLE void importMediaUrls(const QList<QUrl> &urls);
     Q_INVOKABLE void reusePicture(const QString &pictureId);
     Q_INVOKABLE void removePicture(const QString &pictureId);
+    Q_INVOKABLE void toggleFixedTime(const QString &pictureId, bool start, bool fixed);
+    Q_INVOKABLE void setFixedTime(const QString &pictureId, bool start, qint64 timeUs);
+    Q_INVOKABLE void snapFixedTime(const QString &pictureId, bool start, qint64 seamUs);
     Q_INVOKABLE bool beginPictureDrag(const QString &pictureId);
     Q_INVOKABLE void previewPictureDrag(int slot);
+    Q_INVOKABLE void previewFixedPictureDrag(int slot, qint64 startUs, qint64 snapToleranceUs);
     Q_INVOKABLE void commitPictureDrag();
     Q_INVOKABLE void cancelPictureDrag();
 
@@ -88,8 +94,11 @@ private:
     qsizetype pictureIndex(const QString &pictureId) const;
     bool savePictures(QList<ProjectStore::Picture> pictures);
     void updateTimeline();
+    void updatePictureDrag(QList<ProjectStore::Picture> candidate, int slot);
     QVariantMap pictureCard(const ProjectStore::Picture &picture, qsizetype slot,
                             const Timeline::Interval *interval) const;
+    QVariantMap pictureTiming(const ProjectStore::Picture &picture, const Timeline::Derived &timing,
+                              const Timeline::Interval *interval) const;
 
     FilePicker &m_filePicker;
     QSettings &m_settings;

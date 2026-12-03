@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QHash>
 #include <QList>
 #include <QString>
 
@@ -39,14 +40,21 @@ struct Zone {
     QList<Interval> pictures;
 };
 
+enum class Boundary { Start, End };
+enum class Conflict { StartOutOfRange, EndOutOfRange, NonPositiveSpan, Overlap };
+
 struct Derived {
     Time durationUs = 0;
     QList<Time> songSeams;
     QList<Zone> zones;
+    QHash<QString, QList<Conflict>> conflicts;
 };
 
 Derived deriveTimeline(const QList<Song> &songs, const QList<Picture> &pictures);
 
 // The insertion slot is measured in the original order, before removing the Picture.
 QList<Picture> previewMove(const QList<Picture> &base, const QString &pictureId, qsizetype slot);
+QList<Picture> editFixedTime(const QList<Picture> &base, qsizetype index, Boundary boundary, Time time);
+QList<Picture> previewFixedStartMove(const QList<Picture> &base, const QString &pictureId, qsizetype slot,
+                                    Time time, const QList<Time> &seams, Time snapTolerance);
 }

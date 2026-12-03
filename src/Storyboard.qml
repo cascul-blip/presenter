@@ -7,6 +7,7 @@ Rectangle {
     id: board
     required property color panelColor
     required property color secondaryText
+    required property color conflictColor
     required property var formatTime
     required property string selectedPictureId
     signal pictureSelected(string pictureId)
@@ -15,7 +16,18 @@ Rectangle {
     property string insertionCard: ""
     property int insertionSide: 0
 
-    function previewDrop(position) {
+    function timePerPixel(entry, duration) {
+        return duration > 0 ? duration / entry.width : backend.soundtrackDurationUs / scroll.width
+    }
+
+    function timeAt(entry, data, position) {
+        const localX = entry.mapFromItem(null, position.x, position.y).x
+        const x = board.LayoutMirroring.enabled ? entry.width - localX : localX
+        return data.startUs + Math.max(0, Math.min(entry.width, x)) *
+            timePerPixel(entry, data.endUs - data.startUs)
+    }
+
+    function previewDrop(position, origin, source) {
         const local = scroll.mapFromItem(null, position.x, position.y)
         if (!scroll.contains(local) || backend.draggedPictureId === "") {
             insertionCard = ""
@@ -25,7 +37,7 @@ Rectangle {
         let closest = null
         let distance = Infinity
         for (const card of cardItems) {
-            if (!card || !card.visible)
+            if (!card || !card.picture || !card.visible)
                 continue
             const point = card.mapFromItem(null, position.x, position.y)
             const dx = Math.max(-point.x, 0, point.x - card.width)
@@ -41,10 +53,42 @@ Rectangle {
 
         const right = closest.mapFromItem(null, position.x, position.y).x >= closest.width / 2
         const after = right !== board.LayoutMirroring.enabled
-        insertionCard = closest.picture.id
-        insertionSide = right ? 1 : -1
-        backend.previewPictureDrag(closest.picture.slot + (after ? 1 : 0))
+        const slot = closest.picture.slot + (after ? 1 : 0)
+        if (source.picture.hasFixedStart && backend.soundtrackDurationUs > 0) {
+            const start = source.picture.startUs
+            let rate = timePerPixel(source, source.picture.timed ? source.picture.endUs - start : 0)
+            const direction = board.LayoutMirroring.enabled ? -1 : 1
+            let proposal = start + (position.x - origin.x) * direction * rate
+            if (source.picture.timed) {
+                const grabbedTime = timeAt(source, source.picture, origin) - start
+                const timeTarget = blackZoneAt(position) || closest
+                const data = timeTarget.zoneData || timeTarget.picture
+                proposal = timeAt(timeTarget, data, position) - grabbedTime
+                rate = timePerPixel(timeTarget, data.endUs - data.startUs)
+            }
+            backend.previewFixedPictureDrag(slot, Math.round(proposal), Math.round(rate * 8))
+        } else {
+            backend.previewPictureDrag(slot)
+        }
+        const actual = backend.pictureInsertionSlot
+        const marker = actual === slot ? closest :
+            cardItems.find(card => card && card.picture && card.picture.slot === actual)
+            || cardItems.find(card => card && card.picture && card.picture.slot === actual - 1)
+        const markerAfter = marker && actual > marker.picture.slot
+        insertionCard = marker ? marker.picture.id : ""
+        insertionSide = markerAfter !== board.LayoutMirroring.enabled ? 1 : -1
         return true
+    }
+
+    function blackZoneAt(position) {
+        for (let i = 0; i < sections.count; ++i) {
+            const section = sections.itemAt(i)
+            const zone = section ? section.item : null
+            if (zone && zone.zoneData && zone.zoneData.timed && !zone.hasPictures
+                && zone.contains(zone.mapFromItem(null, position.x, position.y)))
+                return zone
+        }
+        return null
     }
 
     Shortcut {
@@ -93,6 +137,7 @@ Rectangle {
                 spacing: 12
 
                 Repeater {
+                    id: sections
                     model: backend.storyboard
                     delegate: Loader {
                         id: section
@@ -161,10 +206,19 @@ Rectangle {
                                         }
                                     }
 
-                                    Label {
+                                    Rectangle {
+                                        objectName: "blackZone" + zoneData.index
+                                        Layout.fillWidth: true
+                                        Layout.preferredHeight: blackLabel.implicitHeight + 12
                                         visible: zoneData.timed && !hasPictures
-                                        color: board.secondaryText
-                                        text: qsTr("Black Screen")
+                                        color: "black"
+                                        radius: theme.radius
+                                        Label {
+                                            id: blackLabel
+                                            anchors.centerIn: parent
+                                            color: "white"
+                                            text: qsTr("Black Screen")
+                                        }
                                     }
 
                                     Flow {
@@ -186,20 +240,22 @@ Rectangle {
                                                     board.cardItems.splice(registered, 1)
                                             }
                                             delegate: PictureCard {
+                                                id: card
                                                 required property var modelData
                                                 width: cards.cardWidth
                                                 picture: modelData
                                                 panelColor: board.panelColor
                                                 secondaryText: board.secondaryText
+                                                conflictColor: board.conflictColor
                                                 formatTime: board.formatTime
                                                 selected: board.selectedPictureId === picture.id
                                                 insertionSide: board.insertionCard === picture.id
                                                                && backend.pictureInsertionSlot >= 0
                                                     ? board.insertionSide : 0
                                                 onPictureSelected: pictureId => board.pictureSelected(pictureId)
-                                                onDragMoved: position => board.previewDrop(position)
-                                                onDragReleased: position => {
-                                                    if (board.previewDrop(position))
+                                                onDragMoved: (position, origin) => board.previewDrop(position, origin, card)
+                                                onDragReleased: (position, origin) => {
+                                                    if (board.previewDrop(position, origin, card))
                                                         backend.commitPictureDrag()
                                                     else
                                                         backend.cancelPictureDrag()

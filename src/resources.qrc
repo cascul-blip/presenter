@@ -5,6 +5,8 @@
         <file alias="Workspace.qml">Workspace.qml</file>
         <file alias="Storyboard.qml">Storyboard.qml</file>
         <file alias="PictureCard.qml">PictureCard.qml</file>
+        <file alias="PictureInspector.qml">PictureInspector.qml</file>
+        <file alias="FixedTimeControl.qml">FixedTimeControl.qml</file>
         <file alias="presenter.svg">../share/presenter.svg</file>
         <file alias="i18n/en.json">i18n/en.json</file>
         <file alias="i18n/da.json">i18n/da.json</file>
