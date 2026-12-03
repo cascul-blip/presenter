@@ -36,9 +36,8 @@ jobs:
         run: |
           export XDG_RUNTIME_DIR="$(mktemp -d)"
           audio_dir="$(mktemp -d)"
-          chown pulse:pulse "$audio_dir"
           export PULSE_SERVER="unix:$audio_dir/native"
-          pulseaudio --system --daemonize=yes --disallow-exit --exit-idle-time=-1 --use-pid-file=no -n \
+          pulseaudio --daemonize=yes --disallow-exit --exit-idle-time=-1 --use-pid-file=no -n \
             --load="module-native-protocol-unix socket=$audio_dir/native auth-anonymous=1" \
             --load="module-null-sink sink_name=presenter_ci"
           pactl get-default-sink
