@@ -21,11 +21,11 @@ else()
 endif()
 
 add_library(presenter_core STATIC
-  src/backend.cpp src/backend.h
+  src/backend.cpp src/backend.h src/backendexport.cpp
   src/projectstore.cpp src/projectstore.h
   src/timeline.cpp src/timeline.h
   src/filepicker.h
-  src/mediaprocessrunner.cpp src/mediaprocessrunner.h
+  src/mediaprocessrunner.cpp src/mediaprocessrunner.h src/videoexport.cpp
   src/theme.cpp src/theme.h
   src/translator.cpp src/translator.h
   ${picker_sources})
@@ -49,6 +49,10 @@ if(BUILD_TESTING)
   target_link_libraries(presenter_tests PRIVATE presenter_core Qt6::Test)
   add_test(NAME presenter_tests COMMAND presenter_tests)
   set_tests_properties(presenter_tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software")
+  add_executable(presenter_export_tests tests/presenter_export_tests.cpp)
+  target_link_libraries(presenter_export_tests PRIVATE presenter_core Qt6::Test)
+  add_test(NAME presenter_export_tests COMMAND presenter_export_tests)
+  set_tests_properties(presenter_export_tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 endif()
 
 # `cmake --install build --prefix ~/.local` puts the app in the launcher

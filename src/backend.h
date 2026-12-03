@@ -23,6 +23,12 @@ class Backend : public QObject {
     Q_PROPERTY(QVariantList pictures READ pictures NOTIFY timelineChanged)
     Q_PROPERTY(QVariantList storyboard READ storyboard NOTIFY timelineChanged)
     Q_PROPERTY(bool exportReady READ exportReady NOTIFY timelineChanged)
+    Q_PROPERTY(bool choosingExportDestination READ choosingExportDestination NOTIFY exportChanged)
+    Q_PROPERTY(bool exportInProgress READ exportInProgress NOTIFY exportChanged)
+    Q_PROPERTY(bool exportCancelling READ exportCancelling NOTIFY exportChanged)
+    Q_PROPERTY(double exportProgress READ exportProgress NOTIFY exportChanged)
+    Q_PROPERTY(QString exportMessage READ exportMessage NOTIFY exportChanged)
+    Q_PROPERTY(bool exportError READ exportError NOTIFY exportChanged)
     Q_PROPERTY(int pictureInsertionSlot READ pictureInsertionSlot NOTIFY pictureDragChanged)
     Q_PROPERTY(QVariantMap pictureDragPreview READ pictureDragPreview NOTIFY pictureDragChanged)
     Q_PROPERTY(QString draggedPictureId READ draggedPictureId NOTIFY pictureDragChanged)
@@ -48,9 +54,19 @@ public:
     QVariantList pictures() const;
     QVariantList storyboard() const;
     bool exportReady() const;
+    bool choosingExportDestination() const { return m_choosingExportDestination; }
+    bool exportInProgress() const { return m_exportInProgress; }
+    bool exportCancelling() const { return m_exportCancelling; }
+    double exportProgress() const { return m_exportProgress; }
+    QString exportMessage() const { return m_exportMessage; }
+    bool exportError() const { return m_exportError; }
     int pictureInsertionSlot() const { return m_pictureDrag ? m_pictureDrag->slot : -1; }
     QVariantMap pictureDragPreview() const { return m_pictureDrag ? m_pictureDrag->preview : QVariantMap{}; }
     QString draggedPictureId() const { return m_pictureDrag ? m_pictureDrag->pictureId : QString{}; }
+
+    Q_INVOKABLE void startExport();
+    Q_INVOKABLE void cancelExport();
+    Q_INVOKABLE void dismissExportMessage();
 
     Q_INVOKABLE void newProject();
     Q_INVOKABLE void openProject();
@@ -82,8 +98,10 @@ signals:
     void importingSongsChanged();
     void timelineChanged();
     void pictureDragChanged();
+    void exportChanged();
 
 private:
+    void exportTo(const QString &destination);
     void chooseProjectFolder(bool create);
     void loadProject(const QString &folder, bool create);
     void setErrorMessage(const QString &message);
@@ -119,4 +137,11 @@ private:
     quint64 m_projectSession = 0;
     QObject *m_songImportContext = nullptr;
     QStringList m_pendingSongs;
+    bool m_choosingExportDestination = false;
+    bool m_exportInProgress = false;
+    bool m_exportCancelling = false;
+    bool m_exportError = false;
+    double m_exportProgress = 0.0;
+    QString m_exportMessage;
+    MediaProcessRunner::CancelExport m_cancelExport;
 };

@@ -33,6 +33,7 @@ qint64 audioDuration(const QByteArray &output) {
 }
 
 FfmpegMediaProcessRunner::~FfmpegMediaProcessRunner() {
+    cancelExports();
     // Normal imports and cancellation use signals. Reap any remaining children at shutdown.
     const auto processes = m_processes.findChildren<QProcess *>();
     for (QProcess *process : processes)

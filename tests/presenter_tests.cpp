@@ -54,7 +54,23 @@ public:
         complete({durationUs, {}});
     }
 
+    CancelExport renderVideo(ExportRequest request, QObject *, ExportProgress progress,
+                             ExportCompletion completion) override {
+        exportRequest = std::move(request);
+        exportProgress = std::move(progress);
+        exportCompletion = std::move(completion);
+        exportCancelled = false;
+        return [this] {
+            exportCancelled = true;
+            return true;
+        };
+    }
+
     QList<ProbeCompletion> probes;
+    ExportRequest exportRequest;
+    ExportProgress exportProgress;
+    ExportCompletion exportCompletion;
+    bool exportCancelled = false;
 };
 
 QByteArray read(const QString &path) {
@@ -723,6 +739,177 @@ private slots:
         backend.moveSong(2, 1);
         QCOMPARE(backend.songSeams().at(1).toLongLong(), 20'000'000);
         QCOMPARE(backend.project().pictures.at(2).fixedStartUs.value_or(-1), 12'000'000);
+    }
+
+    void exportRequiresPicturesSoundtrackAndNoTimingConflicts() {
+        QTemporaryDir dir;
+        const QString folder = dir.filePath("Slides");
+        QVERIFY(QDir().mkdir(folder));
+        FakeFilePicker picker;
+        picker.folder = folder;
+        QSettings settings(dir.filePath("settings.ini"), QSettings::IniFormat);
+        FakeMediaProcessRunner runner;
+        Backend backend(picker, settings, runner);
+        backend.newProject();
+        picker.lastRequest = {};
+        backend.startExport();
+        QCOMPARE(picker.lastRequest.mode, FilePicker::Mode::Folder);
+
+        QImage image(16, 9, QImage::Format_RGB32);
+        image.fill(Qt::blue);
+        const QString picture = dir.filePath("Slide.png");
+        QVERIFY(image.save(picture));
+        backend.importPictureUrls({QUrl::fromLocalFile(picture)});
+        backend.startExport();
+        QCOMPARE(picker.lastRequest.mode, FilePicker::Mode::Folder);
+
+        const QString song = dir.filePath("Song.wav");
+        QVERIFY(write(song, "audio"));
+        backend.importSongUrls({QUrl::fromLocalFile(song)});
+        runner.completeProbe(1'000'000);
+        const QString pictureId = backend.project().pictures.first().id;
+        backend.setFixedTime(pictureId, true, 1'500'000);
+        backend.startExport();
+        QCOMPARE(picker.lastRequest.mode, FilePicker::Mode::Folder);
+
+        backend.removePicture(pictureId);
+        backend.startExport();
+        QCOMPARE(picker.lastRequest.mode, FilePicker::Mode::Folder);
+
+        backend.importPictureUrls({QUrl::fromLocalFile(picture)});
+        picker.folder.clear(); // Dismiss the save dialog.
+        backend.startExport();
+        QCOMPARE(picker.lastRequest.mode, FilePicker::Mode::SaveFile);
+        QCOMPARE(picker.lastRequest.initialFolder, folder);
+        QCOMPARE(picker.lastRequest.filters.first().patterns, QStringList{"*.mp4"});
+    }
+
+    void exportReportsProgressCancellationAndErrorsAcrossProjectChanges() {
+        QTemporaryDir dir;
+        const QString folder = dir.filePath("Slides");
+        QVERIFY(QDir().mkdir(folder));
+        FakeFilePicker picker;
+        picker.folder = folder;
+        QSettings settings(dir.filePath("settings.ini"), QSettings::IniFormat);
+        FakeMediaProcessRunner runner;
+        Backend backend(picker, settings, runner);
+        backend.newProject();
+
+        QImage image(16, 9, QImage::Format_RGB32);
+        image.fill(Qt::blue);
+        const QString picture = dir.filePath("Slide.png");
+        QVERIFY(image.save(picture));
+        backend.importPictureUrls({QUrl::fromLocalFile(picture)});
+        const QString song = dir.filePath("Song.wav");
+        QVERIFY(write(song, "audio"));
+        backend.importSongUrls({QUrl::fromLocalFile(song)});
+        runner.completeProbe(1'000'000);
+
+        picker.folder = dir.filePath("Export.mp4");
+        backend.startExport();
+        QVERIFY(backend.exportInProgress());
+        QCOMPARE(runner.exportRequest.destination, picker.folder);
+        QCOMPARE(runner.exportRequest.project.folder, folder);
+        runner.exportProgress(0.42);
+        QCOMPARE(backend.exportProgress(), 0.42);
+
+        backend.closeProject();
+        QVERIFY(backend.exportInProgress());
+        backend.cancelExport();
+        QVERIFY(backend.exportCancelling());
+        QVERIFY(runner.exportCancelled);
+        runner.exportCompletion({{}, true});
+        QVERIFY(!backend.exportInProgress());
+        QCOMPARE(backend.exportMessage(), QString("Export canceled."));
+        QVERIFY(!backend.exportError());
+
+        backend.openRecentProject(folder);
+        backend.startExport();
+        runner.exportCompletion({"Disk is full", false});
+        QVERIFY(!backend.exportInProgress());
+        QVERIFY(backend.exportError());
+        QVERIFY(backend.exportMessage().contains("Disk is full"));
+
+        backend.startExport();
+        runner.exportCompletion({});
+        QVERIFY(!backend.exportInProgress());
+        QVERIFY(!backend.exportError());
+        QCOMPARE(backend.exportProgress(), 1.0);
+        QVERIFY(backend.exportMessage().contains(picker.folder));
+    }
+
+    void windowShowsAndCancelsExportAfterClosingProject() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Translator translator(dir.filePath("language"));
+        Theme theme(dir.path());
+        QSettings settings(dir.filePath("settings.ini"), QSettings::IniFormat);
+        FakeFilePicker picker;
+        picker.folder = dir.filePath("Slides");
+        QVERIFY(QDir().mkdir(picker.folder));
+        FakeMediaProcessRunner runner;
+        Backend backend(picker, settings, runner);
+        backend.newProject();
+
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        auto *exportButton = item(window->contentItem(), "exportButton");
+        auto *progress = item(window->contentItem(), "exportProgressBar");
+        auto *status = item(window->contentItem(), "exportStatusText");
+        auto *cancel = item(window->contentItem(), "cancelExportButton");
+        QVERIFY(exportButton && progress && status && cancel);
+        QVERIFY(!exportButton->isEnabled());
+
+        QImage image(16, 9, QImage::Format_RGB32);
+        image.fill(Qt::blue);
+        const QString picture = dir.filePath("Slide.png");
+        QVERIFY(image.save(picture));
+        backend.importPictureUrls({QUrl::fromLocalFile(picture)});
+        const QString song = dir.filePath("Song.wav");
+        QVERIFY(write(song, "audio"));
+        backend.importSongUrls({QUrl::fromLocalFile(song)});
+        runner.completeProbe(1'000'000);
+        QTRY_VERIFY(exportButton->isEnabled());
+        const QString pictureId = backend.project().pictures.first().id;
+        backend.setFixedTime(pictureId, true, 2'000'000);
+        QTRY_VERIFY(!exportButton->isEnabled());
+        backend.toggleFixedTime(pictureId, true, false);
+        QTRY_VERIFY(exportButton->isEnabled());
+
+        auto click = [&](QQuickItem *button) {
+            QSignalSpy frames(window, &QQuickWindow::frameSwapped);
+            window->update();
+            QTRY_VERIFY(!frames.isEmpty());
+            const QPoint center = button->mapToScene({button->width() / 2, button->height() / 2}).toPoint();
+            QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, center);
+        };
+        picker.folder = dir.filePath("Slides.mp4");
+        click(exportButton);
+        QTRY_VERIFY(!exportButton->isEnabled());
+        QTRY_VERIFY(progress->isVisible() && cancel->isVisible());
+        runner.exportProgress(0.51);
+        QTRY_COMPARE(progress->property("value").toDouble(), 0.51);
+        backend.closeProject();
+        QTRY_VERIFY(cancel->isVisible() && cancel->isEnabled());
+        click(cancel);
+        QTRY_VERIFY(!cancel->isEnabled());
+        QVERIFY(runner.exportCancelled);
+        runner.exportCompletion({{}, true});
+        QTRY_VERIFY(!progress->isVisible() && !cancel->isVisible());
+        QTRY_COMPARE(status->property("text").toString(), QString("Export canceled."));
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
 
     void themeFallsBack() {

@@ -12,6 +12,22 @@ ApplicationWindow {
     visible: true
     title: backend.projectFolder ? qsTr("%1 — Presenter").arg(backend.projectName) : "Presenter"
     color: theme.background
+    property bool closingAfterExport: false
+
+    onClosing: event => {
+        if (backend.exportInProgress) {
+            event.accepted = false
+            closingAfterExport = true
+            backend.cancelExport()
+        }
+    }
+    Connections {
+        target: backend
+        function onExportChanged() {
+            if (window.closingAfterExport && !backend.exportInProgress)
+                window.close()
+        }
+    }
 
     Material.theme: theme.light ? Material.Light : Material.Dark
     Material.background: theme.background
@@ -40,7 +56,7 @@ ApplicationWindow {
     }
     Shortcut {
         sequence: "Ctrl+Q"
-        onActivated: Qt.quit()
+        onActivated: window.close()
     }
     Shortcut {
         sequences: ["F1", "Ctrl+?"]
@@ -68,6 +84,13 @@ ApplicationWindow {
                 panelColor: window.panelColor
                 secondaryText: window.secondaryText
             }
+        }
+
+        ExportStatus {
+            Layout.fillWidth: true
+            Layout.leftMargin: 24
+            Layout.rightMargin: 24
+            Layout.bottomMargin: 16
         }
 
         Label {

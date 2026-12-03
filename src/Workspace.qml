@@ -53,6 +53,13 @@ Item {
                 font.pixelSize: 24
                 font.weight: Font.DemiBold
             }
+            Button {
+                objectName: "exportButton"
+                text: qsTr("Export")
+                enabled: backend.exportReady && !backend.choosingExportDestination && !backend.exportInProgress
+                Material.roundedScale: theme.radius
+                onClicked: backend.startExport()
+            }
         }
 
         RowLayout {
