@@ -14,7 +14,23 @@ RowLayout {
     readonly property string title: start ? qsTr("Fixed Start") : qsTr("Fixed End")
     readonly property bool fixed: timing ? (start ? timing.hasFixedStart : timing.hasFixedEnd) : false
     readonly property string displayTime: timing && (timing.timed || fixed)
-        ? String((start ? timing.startUs : timing.endUs) / 1000000) : ""
+        ? control.formatTime(start ? timing.startUs : timing.endUs, true) : ""
+
+    readonly property var timePattern: /([-−])?([0-9]+):([0-5][0-9])(?:\.([0-9]))?/
+
+    function parseTime(input) {
+        const match = control.timePattern.exec(input)
+        if (!match || match[0] !== input)
+            return null
+        const negative = match[1] !== undefined
+        const minutes = Number(match[2])
+        const seconds = Number(match[3])
+        const tenths = match[4] !== undefined ? Number(match[4]) : 0
+        const microseconds = ((minutes * 60 + seconds) * 10 + tenths) * 100000
+        if (!Number.isSafeInteger(microseconds))
+            return null
+        return negative ? -microseconds : microseconds
+    }
 
     spacing: 4
 
@@ -31,17 +47,21 @@ RowLayout {
     TextField {
         property bool editingDraft: false
 
+        function resetDraft() {
+            editingDraft = false
+            text = Qt.binding(() => control.displayTime)
+        }
+
         objectName: control.start ? "fixedStartTime" : "fixedEndTime"
         Layout.fillWidth: true
-        Layout.minimumWidth: 48
+        Layout.minimumWidth: 68
         text: control.displayTime
         enabled: control.canEditTiming && control.fixed
-        Accessible.name: qsTr("%1 in seconds").arg(control.title)
+        Accessible.name: qsTr("%1 (mm:ss.t)").arg(control.title)
         ToolTip.text: Accessible.name
         ToolTip.visible: hovered
         selectByMouse: true
-        inputMethodHints: Qt.ImhFormattedNumbersOnly
-        validator: RegularExpressionValidator { regularExpression: /-?(?:[0-9]+(?:\.[0-9]{0,6})?|\.[0-9]{1,6})/ }
+        validator: RegularExpressionValidator { regularExpression: control.timePattern }
         onTextEdited: editingDraft = true
         Keys.onPressed: event => {
             // TextField claims these shortcuts even after a value has been committed.
@@ -56,11 +76,16 @@ RowLayout {
             }
         }
         onEditingFinished: {
-            editingDraft = false
-            const microseconds = Math.round(Number(text) * 1000000)
-            if (acceptableInput && Number.isSafeInteger(microseconds) && text !== control.displayTime)
-                backend.setFixedTime(control.pictureId, control.start, microseconds)
-            text = Qt.binding(() => control.displayTime)
+            if (text !== control.displayTime) {
+                const microseconds = control.parseTime(text)
+                if (acceptableInput && microseconds !== null)
+                    backend.setFixedTime(control.pictureId, control.start, microseconds)
+            }
+            resetDraft()
+        }
+        onActiveFocusChanged: {
+            if (!activeFocus && !acceptableInput)
+                resetDraft()
         }
     }
     Button {

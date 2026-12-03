@@ -9,14 +9,24 @@ ColumnLayout {
     required property var formatTime
     required property real dockHeight
     // Leave room for the controls, Inspector, and Soundtrack in short windows.
-    readonly property real monitorWidth: Math.min(width, Math.max(176, (dockHeight - 320) * 16 / 9))
+    readonly property real monitorWidth: Math.min(width, 240, Math.max(176, (dockHeight - 320) * 16 / 9))
     readonly property bool hasSoundtrack: backend.soundtrackDurationUs > 0
     spacing: 6
 
-    Label {
-        text: qsTr("Preview")
-        font.pixelSize: 16
-        font.weight: Font.DemiBold
+    RowLayout {
+        Layout.fillWidth: true
+        Label {
+            Layout.fillWidth: true
+            text: qsTr("Preview")
+            font.pixelSize: 16
+            font.weight: Font.DemiBold
+        }
+        Label {
+            objectName: "previewTime"
+            text: qsTr("%1 / %2").arg(preview.formatTime(backend.previewPositionUs, true))
+                                .arg(preview.formatTime(backend.soundtrackDurationUs, true))
+            color: preview.secondaryText
+        }
     }
 
     Rectangle {
@@ -92,12 +102,6 @@ ColumnLayout {
                     }
                 }
             }
-        }
-
-        Label {
-            text: qsTr("%1 / %2").arg(preview.formatTime(Math.floor(backend.previewPositionUs / 1000000) * 1000000))
-                                .arg(preview.formatTime(Math.floor(backend.soundtrackDurationUs / 1000000) * 1000000))
-            color: preview.secondaryText
         }
     }
 }

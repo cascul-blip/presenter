@@ -2,6 +2,18 @@
 set -euo pipefail
 
 # Arguments go to ctest, so `bin/test -V` shows every Qt test function as it runs.
+# Pass `--case <TestFunction>` to run a single presenter_tests case quickly.
 root="$(cd "$(dirname "$0")/.." && pwd)"
+"$root/bin/lint"
 "$root/bin/build"
+
+if [ "${1-}" = "--case" ]; then
+  shift
+  if [ "$#" -lt 1 ]; then
+    echo "Usage: bin/test --case <TestFunction> [args...]" >&2
+    exit 2
+  fi
+  exec env QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software "$root/build/presenter_tests" "$@"
+fi
+
 QT_QPA_PLATFORM=offscreen ctest --test-dir "$root/build" --output-on-failure --no-tests=error "$@"

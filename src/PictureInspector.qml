@@ -8,10 +8,13 @@ Rectangle {
     required property color panelColor
     required property color secondaryText
     required property color conflictColor
-    required property string selectedPictureId
+    required property var selectedPictureIds
     required property var formatTime
+    signal removeSelectedRequested()
 
-    readonly property var picture: backend.pictures.find(card => card.id === selectedPictureId) || null
+    readonly property var picture: selectedPictureIds.length === 1
+        ? (backend.pictures.find(card => card.id === selectedPictureIds[0]) || null)
+        : null
     readonly property var dragTiming: picture ? backend.pictureDragPreview[picture.id] : null
     readonly property var timing: dragTiming || picture
     readonly property bool canEditTiming: backend.soundtrackDurationUs > 0 && backend.draggedPictureId === ""
@@ -36,10 +39,31 @@ Rectangle {
         Label {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            visible: !inspector.picture
+            visible: inspector.selectedPictureIds.length === 0
             text: qsTr("Select a Picture to inspect it.")
             wrapMode: Text.Wrap
             color: inspector.secondaryText
+        }
+        ColumnLayout {
+            objectName: "multiSelectionSummary"
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            visible: inspector.selectedPictureIds.length > 1
+            spacing: 8
+
+            Label {
+                objectName: "multiSelectionCount"
+                Layout.fillWidth: true
+                text: qsTr("%1 Pictures selected").arg(inspector.selectedPictureIds.length)
+                wrapMode: Text.Wrap
+            }
+            Button {
+                objectName: "bulkRemoveButton"
+                text: qsTr("Remove %1 Pictures").arg(inspector.selectedPictureIds.length)
+                Material.roundedScale: theme.radius
+                onClicked: inspector.removeSelectedRequested()
+            }
+            Item { Layout.fillHeight: true }
         }
         ScrollView {
             id: details

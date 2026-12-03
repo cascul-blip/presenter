@@ -10,8 +10,10 @@ Rectangle {
     required property color conflictColor
     required property var formatTime
     required property bool selected
+    required property bool dragged
+    required property var startDrag
     property int insertionSide: 0
-    signal pictureSelected(string pictureId)
+    signal pictureClicked(string pictureId, int modifiers)
     signal dragMoved(point position, point origin)
     signal dragReleased(point position, point origin)
 
@@ -21,6 +23,7 @@ Rectangle {
     objectName: "pictureCard" + picture.slot
     height: body.implicitHeight + 12
     color: panelColor
+    opacity: dragged ? 0.45 : 1.0
     border.color: hasTimingConflict ? conflictColor : (selected ? theme.accent : "transparent")
     border.width: hasTimingConflict || selected ? 1 : 0
     radius: theme.radius
@@ -95,11 +98,11 @@ Rectangle {
                 cursorShape: moved && pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor
                 Accessible.role: Accessible.Button
                 Accessible.name: card.picture.name
-                Accessible.onPressAction: card.pictureSelected(card.picture.id)
+                Accessible.onPressAction: card.pictureClicked(card.picture.id, Qt.NoModifier)
                 ToolTip.text: range.text
                 ToolTip.visible: hoverEnabled && containsMouse && range.truncated && !pressed
-                Keys.onSpacePressed: card.pictureSelected(card.picture.id)
-                Keys.onReturnPressed: card.pictureSelected(card.picture.id)
+                Keys.onSpacePressed: card.pictureClicked(card.picture.id, Qt.NoModifier)
+                Keys.onReturnPressed: card.pictureClicked(card.picture.id, Qt.NoModifier)
 
                 property point pressPosition
                 property bool moved: false
@@ -113,11 +116,8 @@ Rectangle {
                     if (!pressed)
                         return
                     const distance = Math.hypot(mouse.x - pressPosition.x, mouse.y - pressPosition.y)
-                    if (!moved && distance >= Qt.styleHints.startDragDistance) {
-                        moved = backend.beginPictureDrag(card.picture.id)
-                        if (moved)
-                            card.pictureSelected(card.picture.id)
-                    }
+                    if (!moved && distance >= Qt.styleHints.startDragDistance)
+                        moved = card.startDrag(card.picture.id)
                     if (moved)
                         card.dragMoved(mapToItem(null, mouse.x, mouse.y), mapToItem(null, pressPosition.x, pressPosition.y))
                 }
@@ -125,9 +125,9 @@ Rectangle {
                     if (moved)
                         card.dragReleased(mapToItem(null, mouse.x, mouse.y), mapToItem(null, pressPosition.x, pressPosition.y))
                 }
-                onClicked: {
+                onClicked: mouse => {
                     if (!moved)
-                        card.pictureSelected(card.picture.id)
+                        card.pictureClicked(card.picture.id, mouse.modifiers)
                 }
                 onCanceled: backend.cancelPictureDrag()
             }

@@ -93,20 +93,136 @@ Derived deriveTimeline(const QList<Song> &songs, const QList<Picture> &pictures)
     return result;
 }
 
-QList<Picture> previewMove(const QList<Picture> &base, const QString &pictureId, qsizetype slot) {
-    if (slot < 0 || slot > base.size())
-        return base;
-    const auto picture = std::find_if(base.cbegin(), base.cend(), [&](const Picture &entry) {
+namespace {
+std::optional<qsizetype> findFlexiblePicture(const QList<Picture> &pictures, const QString &pictureId) {
+    const auto found = std::find_if(pictures.cbegin(), pictures.cend(), [&](const Picture &entry) {
         return entry.id == pictureId;
     });
-    if (picture == base.cend())
+    if (found == pictures.cend() || found->fixedStartUs || found->fixedEndUs)
+        return std::nullopt;
+    return found - pictures.cbegin();
+}
+
+void moveFromSlot(QList<Picture> &pictures, qsizetype from, qsizetype slot) {
+    const qsizetype to = slot > from ? slot - 1 : slot;
+    if (from != to)
+        pictures.move(from, to);
+}
+
+QList<qsizetype> selectedIndicesInOrder(const QList<Picture> &pictures, const QStringList &pictureIds) {
+    QList<qsizetype> indices;
+    if (pictureIds.isEmpty())
+        return indices;
+    for (qsizetype i = 0; i < pictures.size(); ++i) {
+        if (pictureIds.contains(pictures.at(i).id))
+            indices.append(i);
+    }
+    return indices;
+}
+
+void moveGroupToSlot(QList<Picture> &pictures, const QList<qsizetype> &indices, qsizetype slot) {
+    if (indices.size() == 1) {
+        moveFromSlot(pictures, indices.first(), slot);
+        return;
+    }
+    qsizetype removedBefore = 0;
+    QList<Picture> selected;
+    selected.reserve(indices.size());
+    QList<Picture> remaining;
+    remaining.reserve(pictures.size() - indices.size());
+    qsizetype cursor = 0;
+    for (qsizetype i = 0; i < pictures.size(); ++i) {
+        if (cursor < indices.size() && indices.at(cursor) == i) {
+            selected.append(pictures.at(i));
+            if (i < slot)
+                ++removedBefore;
+            ++cursor;
+        } else {
+            remaining.append(pictures.at(i));
+        }
+    }
+    const qsizetype insertAt = slot - removedBefore;
+    QList<Picture> result;
+    result.reserve(pictures.size());
+    for (qsizetype i = 0; i < insertAt; ++i)
+        result.append(remaining.at(i));
+    result.append(selected);
+    for (qsizetype i = insertAt; i < remaining.size(); ++i)
+        result.append(remaining.at(i));
+    pictures = std::move(result);
+}
+} // namespace
+
+QList<Picture> previewMove(const QList<Picture> &base, const QString &pictureId, qsizetype slot) {
+    return previewMove(base, QStringList{pictureId}, slot);
+}
+
+QList<Picture> previewMove(const QList<Picture> &base, const QStringList &pictureIds, qsizetype slot) {
+    if (slot < 0 || slot > base.size())
+        return base;
+    const auto indices = selectedIndicesInOrder(base, pictureIds);
+    if (indices.isEmpty())
         return base;
 
-    const qsizetype from = picture - base.cbegin();
-    const qsizetype to = slot > from ? slot - 1 : slot;
     auto candidate = base;
-    if (from != to)
-        candidate.move(from, to);
+    moveGroupToSlot(candidate, indices, slot);
+    return candidate;
+}
+
+QList<Picture> previewMoveWithFixedStart(const QList<Picture> &base, const QString &pictureId,
+                                         qsizetype slot, Time fixedStartUs) {
+    if (!findFlexiblePicture(base, pictureId))
+        return base;
+    return previewBulkMoveToTime(base, QStringList{pictureId}, slot, fixedStartUs);
+}
+
+QList<Picture> previewBulkMoveToTime(const QList<Picture> &base, const QStringList &pictureIds,
+                                     qsizetype slot, Time fixedStartUs) {
+    if (slot < 0 || slot > base.size())
+        return base;
+    const auto indices = selectedIndicesInOrder(base, pictureIds);
+    if (indices.isEmpty())
+        return base;
+
+    auto candidate = base;
+    Picture &leading = candidate[indices.first()];
+    if (!leading.fixedStartUs && !leading.fixedEndUs) {
+        leading.fixedStartUs = fixedStartUs;
+    } else if (leading.fixedStartUs) {
+        if (leading.fixedEndUs) {
+            Time delta = 0;
+            Time end = 0;
+            if (qSubOverflow(fixedStartUs, *leading.fixedStartUs, &delta)
+                || qAddOverflow(*leading.fixedEndUs, delta, &end))
+                return base;
+            leading.fixedEndUs = end;
+        }
+        leading.fixedStartUs = fixedStartUs;
+    }
+    moveGroupToSlot(candidate, indices, slot);
+    return candidate;
+}
+
+QList<Picture> previewFixedStartTransfer(const QList<Picture> &base, const QString &pictureId,
+                                         qsizetype targetSlot) {
+    return previewFixedStartTransfer(base, QStringList{pictureId}, targetSlot);
+}
+
+QList<Picture> previewFixedStartTransfer(const QList<Picture> &base, const QStringList &pictureIds,
+                                         qsizetype targetSlot) {
+    if (targetSlot < 0 || targetSlot >= base.size())
+        return base;
+    const auto indices = selectedIndicesInOrder(base, pictureIds);
+    if (indices.isEmpty() || indices.contains(targetSlot))
+        return base;
+    const qsizetype leading = indices.first();
+    if (base.at(leading).fixedStartUs || base.at(leading).fixedEndUs || !base.at(targetSlot).fixedStartUs)
+        return base;
+
+    auto candidate = base;
+    candidate[leading].fixedStartUs = *candidate.at(targetSlot).fixedStartUs;
+    candidate[targetSlot].fixedStartUs.reset();
+    moveGroupToSlot(candidate, indices, targetSlot);
     return candidate;
 }
 

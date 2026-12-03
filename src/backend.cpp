@@ -364,12 +364,22 @@ void Backend::reusePicture(const QString &pictureId) {
 }
 
 void Backend::removePicture(const QString &pictureId) {
-    const qsizetype index = pictureIndex(pictureId);
-    if (index < 0)
+    removePictures(QStringList{pictureId});
+}
+
+void Backend::removePictures(const QStringList &pictureIds) {
+    if (pictureIds.isEmpty())
         return;
 
-    auto pictures = m_project.pictures;
-    pictures.removeAt(index);
+    QList<ProjectStore::Picture> pictures;
+    pictures.reserve(m_project.pictures.size());
+    for (const auto &picture : m_project.pictures) {
+        if (!pictureIds.contains(picture.id))
+            pictures.append(picture);
+    }
+    if (pictures.size() == m_project.pictures.size())
+        return;
+
     setErrorMessage({});
     savePictures(std::move(pictures));
 }
@@ -418,9 +428,20 @@ void Backend::snapFixedTime(const QString &pictureId, bool start, qint64 seamUs)
 }
 
 bool Backend::beginPictureDrag(const QString &pictureId) {
-    if (m_pictureDrag || pictureIndex(pictureId) < 0)
+    return beginPictureDrag(QStringList{pictureId});
+}
+
+bool Backend::beginPictureDrag(const QStringList &pictureIds) {
+    if (m_pictureDrag || pictureIds.isEmpty())
         return false;
-    m_pictureDrag = PictureDrag{pictureId, m_project.pictures, m_project.pictures, -1, {}};
+    QStringList orderedIds;
+    for (const auto &picture : m_project.pictures) {
+        if (pictureIds.contains(picture.id))
+            orderedIds.append(picture.id);
+    }
+    if (orderedIds.isEmpty())
+        return false;
+    m_pictureDrag = PictureDrag{std::move(orderedIds), m_project.pictures, m_project.pictures, -1, {}};
     emit pictureDragChanged();
     return true;
 }
@@ -429,24 +450,43 @@ void Backend::previewPictureDrag(int slot) {
     if (!m_pictureDrag || slot < 0 || slot > m_pictureDrag->base.size())
         return;
     const auto &drag = *m_pictureDrag;
-    updatePictureDrag(Timeline::previewMove(drag.base, drag.pictureId, slot), slot);
+    updatePictureDrag(Timeline::previewMove(drag.base, drag.pictureIds, slot), slot);
 }
 
-void Backend::previewFixedPictureDrag(int slot, qint64 startUs, qint64 snapToleranceUs) {
+void Backend::previewPictureDragWithFixedStart(int slot, qint64 fixedStartUs) {
     if (!m_pictureDrag || m_timeline.durationUs <= 0 || slot < 0 || slot > m_pictureDrag->base.size())
         return;
     const auto &drag = *m_pictureDrag;
-    auto candidate = Timeline::previewFixedStartMove(drag.base, drag.pictureId, slot, startUs,
+    auto candidate = drag.pictureIds.size() == 1
+        ? Timeline::previewMoveWithFixedStart(drag.base, drag.pictureIds.first(), slot, fixedStartUs)
+        : Timeline::previewBulkMoveToTime(drag.base, drag.pictureIds, slot, fixedStartUs);
+    updatePictureDrag(std::move(candidate), slot);
+}
+
+void Backend::previewFixedPictureDrag(int slot, qint64 startUs, qint64 snapToleranceUs) {
+    if (!m_pictureDrag || m_timeline.durationUs <= 0 || slot < 0 || slot > m_pictureDrag->base.size()
+        || m_pictureDrag->pictureIds.size() != 1)
+        return;
+    const auto &drag = *m_pictureDrag;
+    const QString &pictureId = drag.pictureIds.first();
+    auto candidate = Timeline::previewFixedStartMove(drag.base, pictureId, slot, startUs,
                                                      m_timeline.songSeams, snapToleranceUs);
-    const qsizetype source = pictureIndex(drag.pictureId);
+    const qsizetype source = pictureIndex(pictureId);
     for (qsizetype target = 0; target < candidate.size(); ++target) {
-        if (candidate.at(target).id == drag.pictureId) {
+        if (candidate.at(target).id == pictureId) {
             slot = target == source ? std::clamp<qsizetype>(slot, source, source + 1)
                                     : target > source ? target + 1 : target;
             break;
         }
     }
     updatePictureDrag(std::move(candidate), slot);
+}
+
+void Backend::previewFixedStartTransferDrag(int targetSlot) {
+    if (!m_pictureDrag || m_timeline.durationUs <= 0 || targetSlot < 0 || targetSlot >= m_pictureDrag->base.size())
+        return;
+    const auto &drag = *m_pictureDrag;
+    updatePictureDrag(Timeline::previewFixedStartTransfer(drag.base, drag.pictureIds, targetSlot), targetSlot);
 }
 
 void Backend::updatePictureDrag(QList<ProjectStore::Picture> candidate, int slot) {
@@ -634,25 +674,63 @@ QVariantList Backend::storyboard() const {
     QVariantList rows;
     qsizetype slot = 0;
     qsizetype seam = 0;
+    auto seamMap = [](qsizetype seamIndex, Timeline::Time timeUs, qsizetype dropSlot) {
+        return QVariantMap{{"kind", "seam"}, {"index", seamIndex}, {"timeUs", timeUs}, {"slot", dropSlot}};
+    };
     auto appendSeams = [&](Timeline::Time end) {
         while (seam < m_timeline.songSeams.size() && m_timeline.songSeams.at(seam) <= end) {
-            rows.append(QVariantMap{{"kind", "seam"}, {"index", seam}, {"timeUs", m_timeline.songSeams.at(seam)}});
+            rows.append(seamMap(seam, m_timeline.songSeams.at(seam), slot));
             ++seam;
         }
     };
     if (m_timeline.zones.isEmpty()) {
-        rows.append(QVariantMap{{"kind", "zone"}, {"timed", false}, {"pictures", cards}});
+        QVariantList segments;
+        if (!cards.isEmpty())
+            segments.append(QVariantMap{{"kind", "pictures"}, {"pictures", cards}});
+        rows.append(QVariantMap{{"kind", "zone"}, {"timed", false}, {"slot", 0},
+                                {"pictures", cards}, {"segments", segments}});
         appendSeams(m_timeline.durationUs);
     }
     for (qsizetype index = 0; index < m_timeline.zones.size(); ++index) {
         const auto &zone = m_timeline.zones.at(index);
         appendSeams(zone.startUs);
+        const qsizetype zoneStartSlot = slot;
+        QVariantList segments;
+        if (zone.pictures.isEmpty()) {
+            while (seam < m_timeline.songSeams.size() && m_timeline.songSeams.at(seam) < zone.endUs) {
+                segments.append(seamMap(seam, m_timeline.songSeams.at(seam), zoneStartSlot));
+                ++seam;
+            }
+        } else {
+            qsizetype cursor = 0;
+            while (seam < m_timeline.songSeams.size() && m_timeline.songSeams.at(seam) < zone.endUs) {
+                const Timeline::Time seamTime = m_timeline.songSeams.at(seam);
+                qsizetype nextCursor = cursor;
+                while (nextCursor < zone.pictures.size() && zone.pictures.at(nextCursor).startUs < seamTime)
+                    ++nextCursor;
+                if (nextCursor > cursor) {
+                    segments.append(QVariantMap{
+                        {"kind", "pictures"},
+                        {"pictures", cards.mid(zoneStartSlot + cursor, nextCursor - cursor)},
+                    });
+                }
+                segments.append(seamMap(seam, seamTime, zoneStartSlot + nextCursor));
+                cursor = nextCursor;
+                ++seam;
+            }
+            if (cursor < zone.pictures.size()) {
+                segments.append(QVariantMap{
+                    {"kind", "pictures"},
+                    {"pictures", cards.mid(zoneStartSlot + cursor, zone.pictures.size() - cursor)},
+                });
+            }
+        }
         rows.append(QVariantMap{{"kind", "zone"}, {"index", index}, {"timed", true},
                                {"startUs", zone.startUs}, {"endUs", zone.endUs},
-                               {"pictures", cards.mid(slot, zone.pictures.size())}});
+                               {"slot", zoneStartSlot},
+                               {"pictures", cards.mid(zoneStartSlot, zone.pictures.size())},
+                               {"segments", segments}});
         slot += zone.pictures.size();
-        if (zone.endUs > 0)
-            appendSeams(zone.endUs - 1);
     }
     appendSeams(m_timeline.durationUs);
     return rows;

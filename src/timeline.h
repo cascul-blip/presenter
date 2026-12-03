@@ -3,6 +3,7 @@
 #include <QHash>
 #include <QList>
 #include <QString>
+#include <QStringList>
 
 #include <optional>
 
@@ -56,8 +57,17 @@ struct Derived {
 
 Derived deriveTimeline(const QList<Song> &songs, const QList<Picture> &pictures);
 
-// The insertion slot is measured in the original order, before removing the Picture.
+// The insertion slot is measured in the original order, before removing the Picture(s).
 QList<Picture> previewMove(const QList<Picture> &base, const QString &pictureId, qsizetype slot);
+QList<Picture> previewMove(const QList<Picture> &base, const QStringList &pictureIds, qsizetype slot);
+QList<Picture> previewMoveWithFixedStart(const QList<Picture> &base, const QString &pictureId,
+                                         qsizetype slot, Time fixedStartUs);
+QList<Picture> previewBulkMoveToTime(const QList<Picture> &base, const QStringList &pictureIds,
+                                     qsizetype slot, Time fixedStartUs);
+QList<Picture> previewFixedStartTransfer(const QList<Picture> &base, const QString &pictureId,
+                                         qsizetype targetSlot);
+QList<Picture> previewFixedStartTransfer(const QList<Picture> &base, const QStringList &pictureIds,
+                                         qsizetype targetSlot);
 QList<Picture> editFixedTime(const QList<Picture> &base, qsizetype index, Boundary boundary, Time time);
 QList<Picture> previewFixedStartMove(const QList<Picture> &base, const QString &pictureId, qsizetype slot,
                                     Time time, const QList<Time> &seams, Time snapTolerance);

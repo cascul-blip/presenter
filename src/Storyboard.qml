@@ -9,12 +9,47 @@ Rectangle {
     required property color secondaryText
     required property color conflictColor
     required property var formatTime
-    required property string selectedPictureId
-    signal pictureSelected(string pictureId)
+    required property var selectedPictureIds
+    signal pictureClicked(string pictureId, int modifiers)
+    signal selectionReplaced(string pictureId)
+    signal backgroundClicked()
 
     property var cardItems: []
+    property var seamItems: []
     property string insertionCard: ""
     property int insertionSide: 0
+    property int highlightedSeamIndex: -1
+    property int highlightedEmptyZoneIndex: -1
+    property point dragPointerPosition: Qt.point(0, 0)
+    property point dragOriginPosition: Qt.point(0, 0)
+    property var dragSourceCard: null
+    property int autoScrollVelocity: 0
+
+    function clearDropTarget() {
+        insertionCard = ""
+        highlightedSeamIndex = -1
+        highlightedEmptyZoneIndex = -1
+        autoScrollVelocity = 0
+    }
+
+    function startCardDrag(pictureId) {
+        if (selectedPictureIds.indexOf(pictureId) >= 0)
+            return backend.beginPictureDrag(selectedPictureIds)
+        if (!backend.beginPictureDrag(pictureId))
+            return false
+        selectionReplaced(pictureId)
+        return true
+    }
+
+    Connections {
+        target: backend
+        function onPictureDragChanged() {
+            if (backend.draggedPictureId === "") {
+                board.dragSourceCard = null
+                board.clearDropTarget()
+            }
+        }
+    }
 
     function timePerPixel(entry, duration) {
         return duration > 0 ? duration / entry.width : backend.soundtrackDurationUs / scroll.width
@@ -27,12 +62,138 @@ Rectangle {
             timePerPixel(entry, data.endUs - data.startUs)
     }
 
+    function seamAt(position) {
+        for (const seamItem of seamItems) {
+            if (!seamItem || !seamItem.seamData || !seamItem.visible)
+                continue
+            if (seamItem.contains(seamItem.mapFromItem(null, position.x, position.y)))
+                return seamItem
+        }
+        return null
+    }
+
+    function previewSeamDrop(targetSeam, isFixedStart) {
+        insertionCard = ""
+        highlightedEmptyZoneIndex = -1
+        highlightedSeamIndex = targetSeam.seamData.index
+        if (isFixedStart)
+            backend.previewFixedPictureDrag(targetSeam.seamData.slot, targetSeam.seamData.timeUs, 0)
+        else
+            backend.previewPictureDragWithFixedStart(targetSeam.seamData.slot, targetSeam.seamData.timeUs)
+        return true
+    }
+
+    function previewFixedDragOnTarget(timeTarget, slot, position, origin, source) {
+        const start = source.picture.startUs
+        let rate = timePerPixel(source, source.picture.timed ? source.picture.endUs - start : 0)
+        const direction = board.LayoutMirroring.enabled ? -1 : 1
+        let proposal = start + (position.x - origin.x) * direction * rate
+        if (source.picture.timed) {
+            const grabbedTime = timeAt(source, source.picture, origin) - start
+            const data = timeTarget.zoneData || timeTarget.picture
+            proposal = timeAt(timeTarget, data, position) - grabbedTime
+            rate = timePerPixel(timeTarget, data.endUs - data.startUs)
+        }
+        backend.previewFixedPictureDrag(slot, Math.round(proposal), Math.round(rate * 8))
+    }
+
+    function trailingSeamAt(position) {
+        let lastSeam = null
+        let lastSeamBottom = -Infinity
+        for (const seamItem of seamItems) {
+            if (!seamItem || !seamItem.seamData || !seamItem.visible)
+                continue
+            const bottom = seamItem.mapToItem(zones, 0, seamItem.height).y
+            if (bottom >= lastSeamBottom) {
+                lastSeamBottom = bottom
+                lastSeam = seamItem
+            }
+        }
+        if (!lastSeam)
+            return null
+        const pointerY = zones.mapFromItem(null, position.x, position.y).y
+        if (pointerY < lastSeamBottom)
+            return null
+        for (const card of cardItems) {
+            if (!card || !card.visible)
+                continue
+            if (card.mapToItem(zones, 0, card.height).y > lastSeamBottom + 1)
+                return null
+        }
+        for (let i = 0; i < sections.count; ++i) {
+            const section = sections.itemAt(i)
+            const z = section ? section.item : null
+            if (z && z.zoneData && z.zoneData.timed && !z.hasPictures && z.visible) {
+                const topInZ = lastSeam.mapToItem(z, 0, 0).y
+                const insideZ = topInZ >= 0 && topInZ < z.height
+                if (!insideZ && z.mapToItem(zones, 0, z.height).y > lastSeamBottom + 1)
+                    return null
+            }
+        }
+        return lastSeam
+    }
+
+    function updateAutoScroll(localY) {
+        const edge = 48
+        const maxScroll = Math.max(0, scroll.contentHeight - scroll.height)
+        if (maxScroll <= 0) {
+            autoScrollVelocity = 0
+            return
+        }
+        if (localY >= 0 && localY < edge && scroll.contentY > 0)
+            autoScrollVelocity = -Math.max(4, Math.round((edge - localY) / 3))
+        else if (localY <= scroll.height && localY > scroll.height - edge && scroll.contentY < maxScroll)
+            autoScrollVelocity = Math.max(4, Math.round((localY - (scroll.height - edge)) / 3))
+        else
+            autoScrollVelocity = 0
+    }
+
     function previewDrop(position, origin, source) {
         const local = scroll.mapFromItem(null, position.x, position.y)
         if (!scroll.contains(local) || backend.draggedPictureId === "") {
-            insertionCard = ""
+            clearDropTarget()
             return false
         }
+
+        dragPointerPosition = position
+        dragOriginPosition = origin
+        dragSourceCard = source
+        updateAutoScroll(local.y)
+
+        const draggedIds = backend.draggedPictureIds
+        const isMultiDrag = draggedIds.length > 1
+        const leadingCard = isMultiDrag
+            ? cardItems.find(card => card && card.picture && card.picture.id === draggedIds[0])
+            : source
+        const leadingPicture = (leadingCard && leadingCard.picture) ? leadingCard.picture : source.picture
+        const isFullyFlexible = !leadingPicture.hasFixedStart && !leadingPicture.hasFixedEnd
+        const isFixedStart = leadingPicture.hasFixedStart
+        const snapSingleFixed = !isMultiDrag && isFixedStart
+
+        if ((isFullyFlexible || isFixedStart || isMultiDrag) && backend.soundtrackDurationUs > 0) {
+            const targetSeam = seamAt(position)
+            if (targetSeam)
+                return previewSeamDrop(targetSeam, snapSingleFixed)
+
+            const emptyZone = blackZoneAt(position)
+            if (emptyZone) {
+                insertionCard = ""
+                highlightedSeamIndex = -1
+                highlightedEmptyZoneIndex = emptyZone.zoneData.index
+                if (snapSingleFixed)
+                    previewFixedDragOnTarget(emptyZone, emptyZone.zoneData.slot, position, origin, source)
+                else
+                    backend.previewPictureDragWithFixedStart(emptyZone.zoneData.slot, emptyZone.zoneData.startUs)
+                return true
+            }
+
+            const trailingSeam = trailingSeamAt(position)
+            if (trailingSeam)
+                return previewSeamDrop(trailingSeam, snapSingleFixed)
+        }
+
+        highlightedSeamIndex = -1
+        highlightedEmptyZoneIndex = -1
 
         let closest = null
         let distance = Infinity
@@ -54,22 +215,18 @@ Rectangle {
         const right = closest.mapFromItem(null, position.x, position.y).x >= closest.width / 2
         const after = right !== board.LayoutMirroring.enabled
         const slot = closest.picture.slot + (after ? 1 : 0)
-        if (source.picture.hasFixedStart && backend.soundtrackDurationUs > 0) {
-            const start = source.picture.startUs
-            let rate = timePerPixel(source, source.picture.timed ? source.picture.endUs - start : 0)
-            const direction = board.LayoutMirroring.enabled ? -1 : 1
-            let proposal = start + (position.x - origin.x) * direction * rate
-            if (source.picture.timed) {
-                const grabbedTime = timeAt(source, source.picture, origin) - start
-                const timeTarget = blackZoneAt(position) || closest
-                const data = timeTarget.zoneData || timeTarget.picture
-                proposal = timeAt(timeTarget, data, position) - grabbedTime
-                rate = timePerPixel(timeTarget, data.endUs - data.startUs)
-            }
-            backend.previewFixedPictureDrag(slot, Math.round(proposal), Math.round(rate * 8))
-        } else {
-            backend.previewPictureDrag(slot)
+        const targetInSelection = draggedIds.indexOf(closest.picture.id) >= 0
+        if (isFullyFlexible && backend.soundtrackDurationUs > 0
+            && !after && closest.picture.hasFixedStart && !targetInSelection) {
+            backend.previewFixedStartTransferDrag(closest.picture.slot)
+            insertionCard = closest.picture.id
+            insertionSide = board.LayoutMirroring.enabled ? 1 : -1
+            return true
         }
+        if (!isMultiDrag && isFixedStart && backend.soundtrackDurationUs > 0)
+            previewFixedDragOnTarget(closest, slot, position, origin, source)
+        else
+            backend.previewPictureDrag(slot)
         const actual = backend.pictureInsertionSlot
         const marker = actual === slot ? closest :
             cardItems.find(card => card && card.picture && card.picture.slot === actual)
@@ -123,6 +280,7 @@ Rectangle {
 
         Flickable {
             id: scroll
+            objectName: "storyboardScroll"
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
@@ -130,6 +288,14 @@ Rectangle {
             contentWidth: width
             boundsBehavior: Flickable.StopAtBounds
             ScrollBar.vertical: ScrollBar {}
+
+            MouseArea {
+                objectName: "storyboardBackground"
+                z: -1
+                width: scroll.width
+                height: Math.max(scroll.height, zones.height)
+                onClicked: board.backgroundClicked()
+            }
 
             Column {
                 id: zones
@@ -148,22 +314,108 @@ Rectangle {
 
                         Component {
                             id: seam
-                            RowLayout {
-                                spacing: 12
-                                Rectangle {
-                                    Layout.preferredHeight: 1
-                                    Layout.preferredWidth: 20
-                                    color: theme.accent
+                            Rectangle {
+                                id: seamRoot
+                                readonly property var seamData: parent ? parent.modelData : null
+                                property bool dropHighlighted: seamData !== null
+                                    && board.highlightedSeamIndex === seamData.index
+
+                                objectName: seamData ? "songSeamDrop" + seamData.index : "songSeamDrop"
+                                width: parent ? parent.width : 0
+                                implicitHeight: Math.max(seamRow.implicitHeight + 12, 28)
+                                radius: theme.radius
+                                color: dropHighlighted
+                                    ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.18)
+                                    : "transparent"
+                                border.color: theme.accent
+                                border.width: dropHighlighted ? 1 : 0
+
+                                Component.onCompleted: board.seamItems.push(seamRoot)
+                                Component.onDestruction: {
+                                    const registered = board.seamItems.indexOf(seamRoot)
+                                    if (registered >= 0)
+                                        board.seamItems.splice(registered, 1)
                                 }
-                                Label {
-                                    objectName: "songSeam" + section.modelData.index
-                                    text: qsTr("Song Seam · %1").arg(board.formatTime(section.modelData.timeUs))
-                                    color: board.secondaryText
+
+                                RowLayout {
+                                    id: seamRow
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    anchors.leftMargin: 6
+                                    anchors.rightMargin: 6
+                                    spacing: 12
+                                    Rectangle {
+                                        Layout.preferredHeight: 1
+                                        Layout.preferredWidth: 20
+                                        color: theme.accent
+                                    }
+                                    Label {
+                                        objectName: seamRoot.seamData ? "songSeam" + seamRoot.seamData.index : "songSeam"
+                                        text: seamRoot.seamData
+                                            ? qsTr("Song Seam · %1").arg(board.formatTime(seamRoot.seamData.timeUs))
+                                            : ""
+                                        color: board.secondaryText
+                                    }
+                                    Rectangle {
+                                        Layout.fillWidth: true
+                                        Layout.preferredHeight: 1
+                                        color: theme.accent
+                                    }
                                 }
-                                Rectangle {
-                                    Layout.fillWidth: true
-                                    Layout.preferredHeight: 1
-                                    color: theme.accent
+                            }
+                        }
+
+                        Component {
+                            id: pictureFlow
+                            Flow {
+                                id: cards
+                                readonly property var flowData: parent ? parent.modelData : null
+                                readonly property var flowPictures: flowData ? flowData.pictures : []
+                                width: parent ? parent.width : 0
+                                spacing: 10
+                                readonly property int columns: Math.max(1, Math.min(flowPictures.length,
+                                    Math.floor((width + spacing) / 122)))
+                                readonly property int cardWidth: Math.max(1, Math.min(174,
+                                    Math.floor((width + spacing) / columns - spacing)))
+
+                                Repeater {
+                                    model: cards.flowPictures
+                                    onItemAdded: (index, item) => board.cardItems.push(item)
+                                    onItemRemoved: (index, item) => {
+                                        const registered = board.cardItems.indexOf(item)
+                                        if (registered >= 0)
+                                            board.cardItems.splice(registered, 1)
+                                    }
+                                    delegate: PictureCard {
+                                        id: card
+                                        required property var modelData
+                                        width: cards.cardWidth
+                                        picture: modelData
+                                        panelColor: board.panelColor
+                                        secondaryText: board.secondaryText
+                                        conflictColor: board.conflictColor
+                                        formatTime: board.formatTime
+                                        selected: board.selectedPictureIds.indexOf(picture.id) >= 0
+                                        dragged: backend.draggedPictureIds.indexOf(picture.id) >= 0
+                                        startDrag: board.startCardDrag
+                                        insertionSide: board.insertionCard === picture.id
+                                                       && backend.pictureInsertionSlot >= 0
+                                            ? board.insertionSide : 0
+                                        onPictureClicked: (pictureId, modifiers) => board.pictureClicked(pictureId, modifiers)
+                                        onDragMoved: (position, origin) => board.previewDrop(position, origin, card)
+                                        onDragReleased: (position, origin) => {
+                                            if (board.previewDrop(position, origin, card))
+                                                backend.commitPictureDrag()
+                                            else
+                                                backend.cancelPictureDrag()
+                                        }
+                                        Component.onDestruction: {
+                                            const registered = board.cardItems.indexOf(card)
+                                            if (registered >= 0)
+                                                board.cardItems.splice(registered, 1)
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -173,10 +425,14 @@ Rectangle {
                             Rectangle {
                                 property var zoneData: section.modelData
                                 property bool hasPictures: zoneData.pictures.length > 0
+                                property bool dropHighlighted: zoneData.timed && !hasPictures
+                                    && board.highlightedEmptyZoneIndex === zoneData.index
 
                                 objectName: zoneData.timed ? "storyboardZone" + zoneData.index : "unscheduledPictures"
                                 color: Qt.tint(board.panelColor,
                                     Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.06))
+                                border.color: theme.accent
+                                border.width: dropHighlighted ? 2 : 0
                                 radius: theme.radius
                                 implicitHeight: group.implicitHeight + 20
 
@@ -221,46 +477,13 @@ Rectangle {
                                         }
                                     }
 
-                                    Flow {
-                                        id: cards
-                                        Layout.fillWidth: true
-                                        visible: hasPictures
-                                        spacing: 10
-                                        readonly property int columns: Math.max(1, Math.min(zoneData.pictures.length,
-                                            Math.floor((width + spacing) / 122)))
-                                        readonly property int cardWidth: Math.min(174,
-                                            Math.floor((width + spacing) / columns - spacing))
-
-                                        Repeater {
-                                            model: zoneData.pictures
-                                            onItemAdded: (index, item) => board.cardItems.push(item)
-                                            onItemRemoved: (index, item) => {
-                                                const registered = board.cardItems.indexOf(item)
-                                                if (registered >= 0)
-                                                    board.cardItems.splice(registered, 1)
-                                            }
-                                            delegate: PictureCard {
-                                                id: card
-                                                required property var modelData
-                                                width: cards.cardWidth
-                                                picture: modelData
-                                                panelColor: board.panelColor
-                                                secondaryText: board.secondaryText
-                                                conflictColor: board.conflictColor
-                                                formatTime: board.formatTime
-                                                selected: board.selectedPictureId === picture.id
-                                                insertionSide: board.insertionCard === picture.id
-                                                               && backend.pictureInsertionSlot >= 0
-                                                    ? board.insertionSide : 0
-                                                onPictureSelected: pictureId => board.pictureSelected(pictureId)
-                                                onDragMoved: (position, origin) => board.previewDrop(position, origin, card)
-                                                onDragReleased: (position, origin) => {
-                                                    if (board.previewDrop(position, origin, card))
-                                                        backend.commitPictureDrag()
-                                                    else
-                                                        backend.cancelPictureDrag()
-                                                }
-                                            }
+                                    Repeater {
+                                        model: zoneData.segments
+                                        delegate: Loader {
+                                            required property var modelData
+                                            Layout.fillWidth: true
+                                            Layout.preferredHeight: item ? item.implicitHeight : 0
+                                            sourceComponent: modelData.kind === "seam" ? seam : pictureFlow
                                         }
                                     }
                                 }
@@ -269,6 +492,47 @@ Rectangle {
                     }
                 }
             }
+        }
+    }
+
+    Timer {
+        id: autoScrollTimer
+        interval: 16
+        repeat: true
+        running: backend.draggedPictureId !== "" && board.autoScrollVelocity !== 0
+        onTriggered: {
+            const maxScroll = Math.max(0, scroll.contentHeight - scroll.height)
+            const nextY = Math.max(0, Math.min(maxScroll, scroll.contentY + board.autoScrollVelocity))
+            if (nextY !== scroll.contentY) {
+                scroll.contentY = nextY
+                if (board.dragSourceCard)
+                    board.previewDrop(board.dragPointerPosition, board.dragOriginPosition, board.dragSourceCard)
+            }
+        }
+    }
+
+    Rectangle {
+        id: multiDragBadge
+        objectName: "multiDragBadge"
+        visible: backend.draggedPictureIds.length > 1
+        z: 10
+        readonly property point localPos: board.mapFromItem(
+            null, board.dragPointerPosition.x, board.dragPointerPosition.y)
+        x: Math.max(8, Math.min(board.width - width - 8, localPos.x + 14))
+        y: Math.max(8, Math.min(board.height - height - 8, localPos.y + 14))
+        width: multiDragBadgeLabel.implicitWidth + 16
+        height: multiDragBadgeLabel.implicitHeight + 8
+        radius: theme.radius
+        color: board.panelColor
+        border.color: theme.accent
+        border.width: 1
+
+        Label {
+            id: multiDragBadgeLabel
+            objectName: "multiDragBadgeLabel"
+            anchors.centerIn: parent
+            font.weight: Font.DemiBold
+            text: qsTr("%1 Pictures").arg(backend.draggedPictureIds.length)
         }
     }
 }
