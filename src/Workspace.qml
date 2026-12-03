@@ -351,7 +351,7 @@ Item {
         objectName: "bulkRemoveDialog"
         property int count: 0
         anchors.centerIn: Overlay.overlay
-        width: Math.min(400, page.width - 48)
+        width: Math.max(240, Math.min(400, page.width - 48))
         title: qsTr("Remove Pictures")
         modal: true
         focus: true
@@ -361,10 +361,13 @@ Item {
             border.color: theme.colors.selection
             radius: theme.radius
         }
-        contentItem: Label {
-            objectName: "bulkRemoveMessage"
-            text: qsTr("You are about to remove %1 Pictures.").arg(bulkRemoveDialog.count)
-            wrapMode: Text.Wrap
+        contentItem: ColumnLayout {
+            LayoutMirroring.enabled: translator.rightToLeft
+            LayoutMirroring.childrenInherit: true
+            Label {
+                objectName: "bulkRemoveMessage"
+                text: qsTr("You are about to remove %1 Pictures.").arg(bulkRemoveDialog.count)
+            }
         }
         footer: DialogButtonBox {
             LayoutMirroring.enabled: translator.rightToLeft
