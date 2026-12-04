@@ -2,10 +2,13 @@
 set -euo pipefail
 
 # Arguments go to ctest, so `bin/test -V` shows every Qt test function as it runs.
-# Pass `--case <TestFunction>` to run a single presenter_tests case quickly.
+# Pass `--case <TestFunction>` to run a single test case quickly.
 root="$(cd "$(dirname "$0")/.." && pwd)"
 "$root/bin/lint"
 "$root/bin/build"
+
+export QT_QPA_PLATFORM=offscreen
+export QT_QPA_PLATFORMTHEME=
 
 if [ "${1-}" = "--case" ]; then
   shift
@@ -13,7 +16,16 @@ if [ "${1-}" = "--case" ]; then
     echo "Usage: bin/test --case <TestFunction> [args...]" >&2
     exit 2
   fi
-  exec env QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software "$root/build/presenter_tests" "$@"
+  case_name="$1"
+  shift
+  export QT_QUICK_BACKEND=software
+  for suite in timeline_tests backend_tests ui_tests presenter_export_tests; do
+    if "$root/build/$suite" -functions 2>/dev/null | grep -Fxq "${case_name}()"; then
+      exec "$root/build/$suite" "$case_name" "$@"
+    fi
+  done
+  echo "Unknown test case: $case_name" >&2
+  exit 1
 fi
 
-QT_QPA_PLATFORM=offscreen ctest --test-dir "$root/build" --output-on-failure --no-tests=error "$@"
+ctest --test-dir "$root/build" --output-on-failure --no-tests=error "$@"

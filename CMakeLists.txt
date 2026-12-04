@@ -46,17 +46,29 @@ include(CTest)
 option(PRESENTER_FAIL_ON_TEST_SKIP "Fail CTest when a Qt test is skipped" OFF)
 if(BUILD_TESTING)
   find_package(Qt6 REQUIRED COMPONENTS Test)
-  # The tests load the real Main.qml, so they carry the resources too.
-  add_executable(presenter_tests tests/presenter_tests.cpp src/resources.qrc)
-  target_link_libraries(presenter_tests PRIVATE presenter_core Qt6::Test)
-  add_test(NAME presenter_tests COMMAND presenter_tests)
-  set_tests_properties(presenter_tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software")
+  add_executable(timeline_tests tests/timeline_tests.cpp)
+  target_link_libraries(timeline_tests PRIVATE presenter_core Qt6::Test)
+  add_test(NAME timeline_tests COMMAND timeline_tests)
+  set_tests_properties(timeline_tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+  add_executable(backend_tests tests/backend_tests.cpp src/resources.qrc)
+  target_link_libraries(backend_tests PRIVATE presenter_core Qt6::Test)
+  add_test(NAME backend_tests COMMAND backend_tests)
+  set_tests_properties(backend_tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+  # The UI tests load the real Main.qml, so they carry the resources too.
+  add_executable(ui_tests tests/ui_tests.cpp src/resources.qrc)
+  target_link_libraries(ui_tests PRIVATE presenter_core Qt6::Test)
+  add_test(NAME ui_tests COMMAND ui_tests)
+  set_tests_properties(ui_tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software")
+
   add_executable(presenter_export_tests tests/presenter_export_tests.cpp)
   target_link_libraries(presenter_export_tests PRIVATE presenter_core Qt6::Test)
   add_test(NAME presenter_export_tests COMMAND presenter_export_tests)
   set_tests_properties(presenter_export_tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
   if(PRESENTER_FAIL_ON_TEST_SKIP)
-    set_tests_properties(presenter_tests presenter_export_tests PROPERTIES FAIL_REGULAR_EXPRESSION "SKIP +:")
+    set_tests_properties(timeline_tests backend_tests ui_tests presenter_export_tests
+      PROPERTIES FAIL_REGULAR_EXPRESSION "SKIP +:")
   endif()
 endif()
 

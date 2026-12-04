@@ -19,6 +19,7 @@ public:
         QJsonObject manifest;
         QList<Song> soundtrack;
         QList<Picture> pictures;
+        QString initialZoneName;
     };
 
     static QString create(const QString &folder, Project &project);

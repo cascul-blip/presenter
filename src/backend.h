@@ -106,6 +106,7 @@ public:
     Q_INVOKABLE void toggleFixedTime(const QString &pictureId, bool start, bool fixed);
     Q_INVOKABLE void setFixedTime(const QString &pictureId, bool start, qint64 timeUs);
     Q_INVOKABLE void snapFixedTime(const QString &pictureId, bool start, qint64 seamUs);
+    Q_INVOKABLE void renameZone(int zoneIndex, const QString &name);
     Q_INVOKABLE bool beginPictureDrag(const QString &pictureId);
     Q_INVOKABLE bool beginPictureDrag(const QStringList &pictureIds);
     Q_INVOKABLE void previewPictureDrag(int slot);
@@ -148,7 +149,8 @@ private:
     bool persistEdit(const ProjectStore::Project &next);
     void publishEdit(ProjectStore::Project next);
     void updateTimeline();
-    void updatePictureDrag(QList<ProjectStore::Picture> candidate, int slot);
+    void updatePictureDrag(QList<ProjectStore::Picture> candidate, int slot,
+                           std::optional<QString> initialZoneName = std::nullopt);
     QVariantMap pictureCard(const ProjectStore::Picture &picture, qsizetype slot,
                             const Timeline::Interval *interval) const;
     QVariantMap pictureTiming(const ProjectStore::Picture &picture, const Timeline::Derived &timing,
@@ -165,6 +167,8 @@ private:
         QStringList pictureIds;
         QList<ProjectStore::Picture> base;
         QList<ProjectStore::Picture> candidate;
+        QString baseInitialZoneName;
+        QString candidateInitialZoneName;
         int slot = -1;
         QVariantMap preview;
     };

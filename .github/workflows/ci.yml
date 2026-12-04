@@ -101,11 +101,13 @@ jobs:
         run: |
           ctest --test-dir build -C Release --output-on-failure --no-tests=error
           if ($LASTEXITCODE -ne 0) {
-              $log = Join-Path $env:RUNNER_TEMP 'presenter_tests.log'
-              & build/Release/presenter_tests.exe -o "$log,txt"
               $code = $LASTEXITCODE
-              Write-Host "presenter_tests exit code: $code"
-              if (Test-Path $log) { Get-Content $log }
+              foreach ($suite in 'timeline_tests', 'backend_tests', 'ui_tests') {
+                  $log = Join-Path $env:RUNNER_TEMP "$suite.log"
+                  & "build/Release/$suite.exe" -o "$log,txt"
+                  Write-Host "$suite exit code: $LASTEXITCODE"
+                  if (Test-Path $log) { Get-Content $log }
+              }
               exit $code
           }
       - name: Assemble and verify the portable bundle

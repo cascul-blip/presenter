@@ -74,10 +74,10 @@ if ($process.ExitCode -ne 0 -or -not (Test-Path $env:OMARCHY_LOOK_SCREENSHOT -Pa
 Remove-Item Env:OMARCHY_LOOK_SCREENSHOT -ErrorAction SilentlyContinue
 
 # Exercise Qt's media plugin and the bundled executables using the existing tests.
-$smokeFiles = 'presenter_tests.exe', 'presenter_export_tests.exe', 'Qt6Test.dll'
-Copy-Item build/Release/presenter_tests.exe, build/Release/presenter_export_tests.exe, "$qtBin/Qt6Test.dll" $bundle
+$smokeFiles = 'backend_tests.exe', 'presenter_export_tests.exe', 'Qt6Test.dll'
+Copy-Item build/Release/backend_tests.exe, build/Release/presenter_export_tests.exe, "$qtBin/Qt6Test.dll" $bundle
 try {
-    & "$bundle/presenter_tests.exe" previewPlaysAndSeeksAcrossSongSeamsWithTimingConflicts
+    & "$bundle/backend_tests.exe" previewPlaysAndSeeksAcrossSongSeamsWithTimingConflicts
     & "$bundle/presenter_export_tests.exe"
     & "$bundle/ffmpeg.exe" -version
     & "$bundle/ffprobe.exe" -version

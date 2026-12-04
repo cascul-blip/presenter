@@ -295,7 +295,10 @@ Rectangle {
                 z: -1
                 width: scroll.width
                 height: Math.max(scroll.height, zones.height)
-                onClicked: board.backgroundClicked()
+                onClicked: {
+                    board.forceActiveFocus()
+                    board.backgroundClicked()
+                }
             }
 
             Column {
@@ -425,10 +428,12 @@ Rectangle {
                         Component {
                             id: zone
                             Rectangle {
+                                id: zoneRoot
                                 property var zoneData: section.modelData
                                 property bool hasPictures: zoneData.pictures.length > 0
                                 property bool dropHighlighted: zoneData.timed && !hasPictures
                                     && board.highlightedEmptyZoneIndex === zoneData.index
+                                property bool editingName: false
 
                                 objectName: zoneData.timed ? "storyboardZone" + zoneData.index : "unscheduledPictures"
                                 color: Qt.tint(board.panelColor,
@@ -448,19 +453,102 @@ Rectangle {
 
                                     Label {
                                         Layout.fillWidth: true
+                                        visible: !zoneData.timed
                                         wrapMode: Text.Wrap
                                         font.weight: Font.DemiBold
-                                        text: {
-                                            if (!zoneData.timed)
-                                                return hasPictures ? qsTr("Unscheduled Pictures")
-                                                                   : qsTr("No Pictures in this Project.")
-                                            if (!hasPictures)
-                                                return qsTr("Empty Zone · %1 – %2")
+                                        text: hasPictures ? qsTr("Unscheduled Pictures")
+                                                          : qsTr("No Pictures in this Project.")
+                                    }
+
+                                    RowLayout {
+                                        id: zoneHeader
+                                        Layout.fillWidth: true
+                                        visible: zoneData.timed
+                                        spacing: 0
+
+                                        readonly property string defaultZoneLabel: zoneRoot.hasPictures
+                                            ? qsTr("Zone %1").arg(zoneData.defaultNumber)
+                                            : qsTr("Empty Zone")
+                                        readonly property string displayZoneName: zoneData.name && zoneData.name.length > 0
+                                            ? zoneData.name
+                                            : defaultZoneLabel
+
+                                        function beginRename() {
+                                            zoneNameField.text = zoneData.name ? zoneData.name : ""
+                                            zoneRoot.editingName = true
+                                            zoneNameField.forceActiveFocus()
+                                            zoneNameField.selectAll()
+                                        }
+
+                                        function commitRename() {
+                                            if (!zoneRoot.editingName)
+                                                return
+                                            zoneRoot.editingName = false
+                                            backend.renameZone(zoneData.index, zoneNameField.text)
+                                        }
+
+                                        Label {
+                                            id: zoneNameLabel
+                                            objectName: zoneData.timed ? "zoneName" + zoneData.index : ""
+                                            visible: !zoneRoot.editingName
+                                            Layout.maximumWidth: Math.max(40, group.width - zoneTimeLabel.implicitWidth - 4)
+                                            elide: Text.ElideRight
+                                            font.weight: Font.DemiBold
+                                            text: zoneHeader.displayZoneName
+                                            textFormat: Text.PlainText
+
+                                            MouseArea {
+                                                objectName: zoneData.timed ? "zoneNameButton" + zoneData.index : ""
+                                                anchors.fill: parent
+                                                cursorShape: Qt.PointingHandCursor
+                                                Accessible.role: Accessible.Button
+                                                Accessible.name: zoneNameLabel.text
+                                                Accessible.onPressAction: zoneHeader.beginRename()
+                                                onClicked: zoneHeader.beginRename()
+                                            }
+                                        }
+
+                                        TextField {
+                                            id: zoneNameField
+                                            objectName: zoneData.timed ? "zoneNameField" + zoneData.index : ""
+                                            visible: zoneRoot.editingName
+                                            Layout.fillWidth: true
+                                            placeholderText: zoneHeader.defaultZoneLabel
+                                            selectByMouse: true
+                                            font.weight: Font.DemiBold
+                                            topPadding: 2
+                                            bottomPadding: 2
+                                            onAccepted: {
+                                                const targetBoard = board
+                                                zoneHeader.commitRename()
+                                                if (targetBoard)
+                                                    targetBoard.forceActiveFocus()
+                                            }
+                                            onActiveFocusChanged: {
+                                                if (!activeFocus)
+                                                    zoneHeader.commitRename()
+                                            }
+                                            Keys.onEscapePressed: event => {
+                                                zoneRoot.editingName = false
+                                                board.forceActiveFocus()
+                                                event.accepted = true
+                                            }
+                                        }
+
+                                        Label {
+                                            id: zoneTimeLabel
+                                            objectName: zoneData.timed ? "zoneTime" + zoneData.index : ""
+                                            font.weight: Font.DemiBold
+                                            text: zoneData.timed
+                                                ? qsTr(" · %1 – %2")
                                                     .arg(board.formatTime(zoneData.startUs))
                                                     .arg(board.formatTime(zoneData.endUs))
-                                            return qsTr("Zone %1 · %2 – %3").arg(zoneData.index + 1)
-                                                .arg(board.formatTime(zoneData.startUs))
-                                                .arg(board.formatTime(zoneData.endUs))
+                                                : ""
+                                        }
+
+                                        Item {
+                                            visible: !zoneRoot.editingName
+                                            Layout.fillWidth: true
                                         }
                                     }
 
