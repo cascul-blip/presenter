@@ -28,6 +28,16 @@ bool supportedSong(const QString &path) {
     const QString extension = QFileInfo(path).suffix().toLower();
     return extension == "mp3" || extension == "wav" || extension == "m4a";
 }
+
+void transferCoincidentStartZoneName(ProjectStore::Project &project, qsizetype index) {
+    auto &picture = project.pictures[index];
+    if (!picture.fixedStartUs)
+        return;
+    if (index == 0 && *picture.fixedStartUs == 0)
+        picture.startZoneName = std::exchange(project.initialZoneName, QString());
+    else if (index > 0 && project.pictures.at(index - 1).fixedEndUs == picture.fixedStartUs)
+        picture.startZoneName = std::exchange(project.pictures[index - 1].endZoneName, QString());
+}
 }
 
 Backend::Backend(FilePicker &filePicker, QSettings &settings, QObject *parent)
@@ -388,7 +398,8 @@ void Backend::toggleFixedTime(const QString &pictureId, bool start, bool fixed) 
     const qsizetype index = pictureIndex(pictureId);
     if (index < 0 || m_timeline.durationUs <= 0)
         return;
-    auto pictures = m_project.pictures;
+    auto next = m_project;
+    auto &pictures = next.pictures;
     auto &picture = pictures[index];
     auto &time = start ? picture.fixedStartUs : picture.fixedEndUs;
     if (time.has_value() == fixed)
@@ -403,28 +414,56 @@ void Backend::toggleFixedTime(const QString &pictureId, bool start, bool fixed) 
         }
         if (!time)
             return;
+        if (start)
+            transferCoincidentStartZoneName(next, index);
     } else {
         time.reset();
+        (start ? picture.startZoneName : picture.endZoneName).clear();
     }
     setErrorMessage({});
-    savePictures(std::move(pictures));
+    commitEdit(std::move(next));
 }
 
 void Backend::setFixedTime(const QString &pictureId, bool start, qint64 timeUs) {
     const qsizetype index = pictureIndex(pictureId);
     if (index < 0 || m_timeline.durationUs <= 0)
         return;
-    auto candidate = Timeline::editFixedTime(m_project.pictures, index,
+    const bool hadFixedStart = m_project.pictures.at(index).fixedStartUs.has_value();
+    auto next = m_project;
+    next.pictures = Timeline::editFixedTime(m_project.pictures, index,
         start ? Timeline::Boundary::Start : Timeline::Boundary::End, timeUs);
-    if (candidate != m_project.pictures) {
+    if (start && !hadFixedStart)
+        transferCoincidentStartZoneName(next, index);
+    if (next.pictures != m_project.pictures || next.initialZoneName != m_project.initialZoneName) {
         setErrorMessage({});
-        savePictures(std::move(candidate));
+        commitEdit(std::move(next));
     }
 }
 
 void Backend::snapFixedTime(const QString &pictureId, bool start, qint64 seamUs) {
     if (m_timeline.songSeams.contains(seamUs))
         setFixedTime(pictureId, start, seamUs);
+}
+
+void Backend::renameZone(int zoneIndex, const QString &name) {
+    if (zoneIndex < 0 || zoneIndex >= m_timeline.zones.size())
+        return;
+    const QString normalized = Timeline::normalizeZoneName(name);
+    const auto &opener = m_timeline.zones.at(zoneIndex).opener;
+    auto next = m_project;
+    if (opener.kind == Timeline::ZoneAnchorKind::TimelineStart) {
+        next.initialZoneName = normalized;
+    } else {
+        const qsizetype index = pictureIndex(opener.pictureId);
+        if (index < 0)
+            return;
+        auto &target = opener.kind == Timeline::ZoneAnchorKind::PictureStart
+            ? next.pictures[index].startZoneName
+            : next.pictures[index].endZoneName;
+        target = normalized;
+    }
+    setErrorMessage({});
+    commitEdit(std::move(next));
 }
 
 bool Backend::beginPictureDrag(const QString &pictureId) {
@@ -441,7 +480,8 @@ bool Backend::beginPictureDrag(const QStringList &pictureIds) {
     }
     if (orderedIds.isEmpty())
         return false;
-    m_pictureDrag = PictureDrag{std::move(orderedIds), m_project.pictures, m_project.pictures, -1, {}};
+    m_pictureDrag = PictureDrag{std::move(orderedIds), m_project.pictures, m_project.pictures,
+                                m_project.initialZoneName, m_project.initialZoneName, -1, {}};
     emit pictureDragChanged();
     return true;
 }
@@ -457,10 +497,10 @@ void Backend::previewPictureDragWithFixedStart(int slot, qint64 fixedStartUs) {
     if (!m_pictureDrag || m_timeline.durationUs <= 0 || slot < 0 || slot > m_pictureDrag->base.size())
         return;
     const auto &drag = *m_pictureDrag;
-    auto candidate = drag.pictureIds.size() == 1
-        ? Timeline::previewMoveWithFixedStart(drag.base, drag.pictureIds.first(), slot, fixedStartUs)
-        : Timeline::previewBulkMoveToTime(drag.base, drag.pictureIds, slot, fixedStartUs);
-    updatePictureDrag(std::move(candidate), slot);
+    QString initialZoneName;
+    auto candidate = Timeline::previewEmptyZoneDrop(
+        drag.base, drag.baseInitialZoneName, m_timeline, drag.pictureIds, slot, fixedStartUs, initialZoneName);
+    updatePictureDrag(std::move(candidate), slot, initialZoneName);
 }
 
 void Backend::previewFixedPictureDrag(int slot, qint64 startUs, qint64 snapToleranceUs) {
@@ -489,13 +529,16 @@ void Backend::previewFixedStartTransferDrag(int targetSlot) {
     updatePictureDrag(Timeline::previewFixedStartTransfer(drag.base, drag.pictureIds, targetSlot), targetSlot);
 }
 
-void Backend::updatePictureDrag(QList<ProjectStore::Picture> candidate, int slot) {
+void Backend::updatePictureDrag(QList<ProjectStore::Picture> candidate, int slot,
+                                std::optional<QString> initialZoneName) {
     auto &drag = *m_pictureDrag;
-    if (drag.slot == slot && drag.candidate == candidate)
+    const QString nextInitialZoneName = initialZoneName.value_or(drag.baseInitialZoneName);
+    if (drag.slot == slot && drag.candidate == candidate && drag.candidateInitialZoneName == nextInitialZoneName)
         return;
     drag.candidate = std::move(candidate);
+    drag.candidateInitialZoneName = nextInitialZoneName;
     drag.slot = slot;
-    const auto timing = Timeline::deriveTimeline(m_project.soundtrack, drag.candidate);
+    const auto timing = Timeline::deriveTimeline(m_project.soundtrack, drag.candidate, drag.candidateInitialZoneName);
     drag.preview.clear();
     if (timing.zones.isEmpty()) {
         for (const auto &picture : drag.candidate)
@@ -514,10 +557,14 @@ void Backend::commitPictureDrag() {
     if (!m_pictureDrag)
         return;
     auto candidate = std::move(m_pictureDrag->candidate);
+    auto initialZoneName = std::move(m_pictureDrag->candidateInitialZoneName);
     cancelPictureDrag();
-    if (candidate != m_project.pictures) {
+    if (candidate != m_project.pictures || initialZoneName != m_project.initialZoneName) {
         setErrorMessage({});
-        savePictures(std::move(candidate));
+        auto next = m_project;
+        next.pictures = std::move(candidate);
+        next.initialZoneName = std::move(initialZoneName);
+        commitEdit(std::move(next));
     }
 }
 
@@ -540,7 +587,8 @@ void Backend::resetHistory() {
 }
 
 void Backend::commitEdit(ProjectStore::Project next) {
-    if (next.pictures == m_project.pictures && next.soundtrack == m_project.soundtrack)
+    if (next.pictures == m_project.pictures && next.soundtrack == m_project.soundtrack
+        && next.initialZoneName == m_project.initialZoneName)
         return;
     if (!persistEdit(next))
         return;
@@ -607,7 +655,7 @@ QUrl Backend::previewPictureUrl() const {
 }
 
 void Backend::updateTimeline() {
-    m_timeline = Timeline::deriveTimeline(m_project.soundtrack, m_project.pictures);
+    m_timeline = Timeline::deriveTimeline(m_project.soundtrack, m_project.pictures, m_project.initialZoneName);
     m_preview.setSoundtrack(m_project.folder, m_project.soundtrack, m_timeline.durationUs, m_projectSession);
     cancelPictureDrag();
     emit timelineChanged();
@@ -691,10 +739,13 @@ QVariantList Backend::storyboard() const {
                                 {"pictures", cards}, {"segments", segments}});
         appendSeams(m_timeline.durationUs);
     }
+    int nextDefaultNumber = 1;
     for (qsizetype index = 0; index < m_timeline.zones.size(); ++index) {
         const auto &zone = m_timeline.zones.at(index);
         appendSeams(zone.startUs);
         const qsizetype zoneStartSlot = slot;
+        const bool hasPictures = !zone.pictures.isEmpty();
+        const int defaultNumber = hasPictures ? (zone.name.isEmpty() ? nextDefaultNumber++ : nextDefaultNumber) : 0;
         QVariantList segments;
         if (zone.pictures.isEmpty()) {
             while (seam < m_timeline.songSeams.size() && m_timeline.songSeams.at(seam) < zone.endUs) {
@@ -726,6 +777,7 @@ QVariantList Backend::storyboard() const {
             }
         }
         rows.append(QVariantMap{{"kind", "zone"}, {"index", index}, {"timed", true},
+                               {"name", zone.name}, {"defaultNumber", defaultNumber},
                                {"startUs", zone.startUs}, {"endUs", zone.endUs},
                                {"slot", zoneStartSlot},
                                {"pictures", cards.mid(zoneStartSlot, zone.pictures.size())},

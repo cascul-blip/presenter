@@ -26,10 +26,23 @@ struct Picture {
     QString name;
     std::optional<Time> fixedStartUs;
     std::optional<Time> fixedEndUs;
+    QString startZoneName;
+    QString endZoneName;
+
+    Picture() = default;
+    Picture(QString id, QString path, QString name,
+            std::optional<Time> fixedStartUs = std::nullopt,
+            std::optional<Time> fixedEndUs = std::nullopt,
+            QString startZoneName = {},
+            QString endZoneName = {})
+        : id(std::move(id)), path(std::move(path)), name(std::move(name)),
+          fixedStartUs(fixedStartUs), fixedEndUs(fixedEndUs),
+          startZoneName(std::move(startZoneName)), endZoneName(std::move(endZoneName)) {}
 
     bool operator==(const Picture &other) const {
         return id == other.id && path == other.path && name == other.name
-            && fixedStartUs == other.fixedStartUs && fixedEndUs == other.fixedEndUs;
+            && fixedStartUs == other.fixedStartUs && fixedEndUs == other.fixedEndUs
+            && startZoneName == other.startZoneName && endZoneName == other.endZoneName;
     }
 };
 
@@ -39,10 +52,23 @@ struct Interval {
     Time endUs;
 };
 
+enum class ZoneAnchorKind { TimelineStart, PictureStart, PictureEnd };
+
+struct ZoneAnchor {
+    ZoneAnchorKind kind = ZoneAnchorKind::TimelineStart;
+    QString pictureId;
+
+    bool operator==(const ZoneAnchor &other) const {
+        return kind == other.kind && pictureId == other.pictureId;
+    }
+};
+
 struct Zone {
     Time startUs;
     Time endUs;
     QList<Interval> pictures;
+    ZoneAnchor opener;
+    QString name;
 };
 
 enum class Boundary { Start, End };
@@ -55,7 +81,9 @@ struct Derived {
     QHash<QString, QList<Conflict>> conflicts;
 };
 
-Derived deriveTimeline(const QList<Song> &songs, const QList<Picture> &pictures);
+QString normalizeZoneName(QString name);
+Derived deriveTimeline(const QList<Song> &songs, const QList<Picture> &pictures,
+                       const QString &initialZoneName = {});
 
 // The insertion slot is measured in the original order, before removing the Picture(s).
 QList<Picture> previewMove(const QList<Picture> &base, const QString &pictureId, qsizetype slot);
@@ -64,6 +92,9 @@ QList<Picture> previewMoveWithFixedStart(const QList<Picture> &base, const QStri
                                          qsizetype slot, Time fixedStartUs);
 QList<Picture> previewBulkMoveToTime(const QList<Picture> &base, const QStringList &pictureIds,
                                      qsizetype slot, Time fixedStartUs);
+QList<Picture> previewEmptyZoneDrop(const QList<Picture> &base, const QString &baseInitialZoneName,
+                                    const Derived &timeline, const QStringList &pictureIds,
+                                    qsizetype slot, Time fixedStartUs, QString &outInitialZoneName);
 QList<Picture> previewFixedStartTransfer(const QList<Picture> &base, const QString &pictureId,
                                          qsizetype targetSlot);
 QList<Picture> previewFixedStartTransfer(const QList<Picture> &base, const QStringList &pictureIds,

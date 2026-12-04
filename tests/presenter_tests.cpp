@@ -128,7 +128,11 @@ void typeText(QQuickWindow *window, const QString &text) {
         const Qt::Key key = ch == ':' ? Qt::Key_Colon
                           : ch == '.' ? Qt::Key_Period
                           : ch == '-' ? Qt::Key_Minus
-                                      : Qt::Key(Qt::Key_0 + ch.digitValue());
+                          : ch == ' ' ? Qt::Key_Space
+                          : (ch.toUpper() >= QChar('A') && ch.toUpper() <= QChar('Z'))
+                              ? Qt::Key(Qt::Key_A + ch.toUpper().toLatin1() - 'A')
+                          : ch.isDigit() ? Qt::Key(Qt::Key_0 + ch.digitValue())
+                                         : Qt::Key_unknown;
         QKeyEvent press(QEvent::KeyPress, key, Qt::NoModifier, QString(ch));
         QKeyEvent release(QEvent::KeyRelease, key, Qt::NoModifier, QString(ch));
         QCoreApplication::sendEvent(window, &press);
@@ -316,6 +320,62 @@ private slots:
         backend.openProject();
         QCOMPARE(picker.lastRequest.mode, FilePicker::Mode::Folder);
         QCOMPARE(backend.projectFolder(), QFileInfo(folder).canonicalFilePath());
+    }
+
+    void projectStorePersistsZoneNamesWithBackwardsCompatibilityAndValidation() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString folder = dir.filePath("Zones");
+        QVERIFY(QDir().mkdir(folder));
+        ProjectStore::Project project;
+        QVERIFY(ProjectStore::create(folder, project).isEmpty());
+
+        project.initialZoneName = "  Opening \n Title ";
+        project.pictures = {
+            {"p1", "media/1.png", "1.png", {}, 5'000'000, "IgnoredWithoutFixedStart", "  Gap  "},
+            {"p2", "media/2.png", "2.png", 10'000'000, {}, "Chorus", "IgnoredWithoutFixedEnd"},
+        };
+        QVERIFY(ProjectStore::save(project).isEmpty());
+
+        ProjectStore::Project reopened;
+        QCOMPARE(ProjectStore::open(folder, reopened), QString{});
+        QCOMPARE(reopened.initialZoneName, QString("Opening   Title"));
+        QCOMPARE(reopened.pictures.at(0).startZoneName, QString());
+        QCOMPARE(reopened.pictures.at(0).endZoneName, QString("Gap"));
+        QCOMPARE(reopened.pictures.at(1).startZoneName, QString("Chorus"));
+        QCOMPARE(reopened.pictures.at(1).endZoneName, QString());
+
+        // Clearing names removes them from presenter.json.
+        reopened.initialZoneName.clear();
+        reopened.pictures[0].endZoneName.clear();
+        reopened.pictures[1].startZoneName.clear();
+        QVERIFY(ProjectStore::save(reopened).isEmpty());
+        const QJsonObject rawCleared = readCatalog(QDir(folder).filePath("presenter.json"));
+        QVERIFY(!rawCleared.contains("initialZoneName"));
+        const QJsonArray rawPictures = rawCleared.value("pictures").toArray();
+        QVERIFY(!rawPictures.at(0).toObject().contains("endZoneName"));
+        QVERIFY(!rawPictures.at(1).toObject().contains("startZoneName"));
+
+        // Existing v1 manifests without zone name keys open cleanly.
+        ProjectStore::Project reopenedCleared;
+        QCOMPARE(ProjectStore::open(folder, reopenedCleared), QString{});
+        QCOMPARE(reopenedCleared.initialZoneName, QString());
+
+        // Non-string zone names are rejected as invalid manifests.
+        QJsonObject badRoot = rawCleared;
+        badRoot.insert("initialZoneName", 123);
+        QVERIFY(write(QDir(folder).filePath("presenter.json"), QJsonDocument(badRoot).toJson()));
+        ProjectStore::Project invalid;
+        QVERIFY(!ProjectStore::open(folder, invalid).isEmpty());
+
+        QJsonObject badPicRoot = rawCleared;
+        QJsonArray badPics = badPicRoot.value("pictures").toArray();
+        QJsonObject badPic = badPics.at(0).toObject();
+        badPic.insert("endZoneName", 42);
+        badPics[0] = badPic;
+        badPicRoot.insert("pictures", badPics);
+        QVERIFY(write(QDir(folder).filePath("presenter.json"), QJsonDocument(badPicRoot).toJson()));
+        QVERIFY(!ProjectStore::open(folder, invalid).isEmpty());
     }
 
     void undoAndRedoRestoreCommittedProjectEditsAndBranch() {
@@ -1124,6 +1184,57 @@ private slots:
         QCOMPARE(Timeline::previewFixedStartTransfer(base, QStringList{"p1", "p2"}, 6), base);
     }
 
+    void timelineZoneNamesAttachToOpeningBoundariesAndTransferOnFixedStartTransfer() {
+        QCOMPARE(Timeline::normalizeZoneName("  Intro\nPart 1  "), QString("Intro Part 1"));
+        QCOMPARE(Timeline::normalizeZoneName("  Intro\r\nPart 2  "), QString("Intro  Part 2"));
+        QCOMPARE(Timeline::normalizeZoneName("   \n\t "), QString());
+
+        const QList<Timeline::Song> songs{{"media/one.wav", "One", 30'000'000}};
+        QList<Timeline::Picture> pictures{
+            {"p1", "media/1.png", "1", {}, 10'000'000, QString(), "Gap"},
+            {"p2", "media/2.png", "2", 15'000'000, {}, "Chorus", QString()},
+            {"p3", "media/3.png", "3", {}, {}},
+        };
+        const auto derived = Timeline::deriveTimeline(songs, pictures, "Opening");
+        QCOMPARE(derived.zones.size(), 3);
+
+        QCOMPARE(derived.zones.at(0).name, QString("Opening"));
+        QCOMPARE(derived.zones.at(0).opener.kind, Timeline::ZoneAnchorKind::TimelineStart);
+        QVERIFY(derived.zones.at(0).opener.pictureId.isEmpty());
+
+        QCOMPARE(derived.zones.at(1).name, QString("Gap"));
+        QCOMPARE(derived.zones.at(1).opener.kind, Timeline::ZoneAnchorKind::PictureEnd);
+        QCOMPARE(derived.zones.at(1).opener.pictureId, QString("p1"));
+        QVERIFY(derived.zones.at(1).pictures.isEmpty());
+
+        QCOMPARE(derived.zones.at(2).name, QString("Chorus"));
+        QCOMPARE(derived.zones.at(2).opener.kind, Timeline::ZoneAnchorKind::PictureStart);
+        QCOMPARE(derived.zones.at(2).opener.pictureId, QString("p2"));
+
+        // Coincident boundaries: PictureStart at 0:00 shadows TimelineStart; PictureStart == prev PictureEnd shadows PictureEnd.
+        QList<Timeline::Picture> shadowed{
+            {"p1", "media/1.png", "1", 0, 10'000'000, "First", "ShadowedEnd"},
+            {"p2", "media/2.png", "2", 10'000'000, {}, "Second", QString()},
+        };
+        const auto derivedShadowed = Timeline::deriveTimeline(songs, shadowed, "ShadowedInitial");
+        QCOMPARE(derivedShadowed.zones.size(), 2);
+        QCOMPARE(derivedShadowed.zones.at(0).name, QString("First"));
+        QCOMPARE(derivedShadowed.zones.at(0).opener.kind, Timeline::ZoneAnchorKind::PictureStart);
+        QCOMPARE(derivedShadowed.zones.at(0).opener.pictureId, QString("p1"));
+        QCOMPARE(derivedShadowed.zones.at(1).name, QString("Second"));
+        QCOMPARE(derivedShadowed.zones.at(1).opener.kind, Timeline::ZoneAnchorKind::PictureStart);
+        QCOMPARE(derivedShadowed.zones.at(1).opener.pictureId, QString("p2"));
+
+        // FixedStart transfer carries startZoneName from target to leading flexible Picture.
+        const auto transferred = Timeline::previewFixedStartTransfer(pictures, "p3", 1);
+        QCOMPARE(transferred.at(1).id, QString("p3"));
+        QCOMPARE(transferred.at(1).fixedStartUs, std::optional<Timeline::Time>(15'000'000));
+        QCOMPARE(transferred.at(1).startZoneName, QString("Chorus"));
+        QCOMPARE(transferred.at(2).id, QString("p2"));
+        QVERIFY(!transferred.at(2).fixedStartUs.has_value());
+        QCOMPARE(transferred.at(2).startZoneName, QString());
+    }
+
     void storyboardPlacesSongSeamsInsideContainingZonesBetweenBoundaryZonesAndAfterUnscheduledRows() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
@@ -1189,6 +1300,130 @@ private slots:
         QCOMPARE(rows.at(0).toMap().value("timed").toBool(), false);
         QCOMPARE(rows.at(1).toMap().value("kind").toString(), QString("seam"));
         QCOMPARE(rows.at(1).toMap().value("timeUs").toLongLong(), 6'000'000);
+    }
+
+    void backendRenamesZonesWithNumberingUndoLifecycleAndPreservation() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString folder = dir.filePath("Slides");
+        QVERIFY(QDir().mkdir(folder));
+        ProjectStore::Project project;
+        QVERIFY(ProjectStore::create(folder, project).isEmpty());
+        project.pictures = {
+            {"p1", "media/p1.png", "P1", {}, 4'000'000},
+            {"p2", "media/p2.png", "P2", 8'000'000, {}},
+            {"p3", "media/p3.png", "P3", {}, {}},
+        };
+        project.soundtrack = {
+            {"media/one.wav", "One", 12'000'000},
+        };
+        QVERIFY(ProjectStore::save(project).isEmpty());
+        FakeFilePicker picker;
+        QSettings settings(dir.filePath("settings.ini"), QSettings::IniFormat);
+        Backend backend(picker, settings);
+        backend.openRecentProject(folder);
+
+        // Zones initially: [0] P1 (0..4s, unnamed -> Zone 1), [1] Empty (4..8s, defaultNumber 0), [2] P2,P3 (8..12s, Zone 2).
+        auto timedZones = [&]() {
+            QList<QVariantMap> result;
+            for (const auto &row : backend.storyboard()) {
+                const auto map = row.toMap();
+                if (map.value("kind") == "zone" && map.value("timed").toBool())
+                    result.append(map);
+            }
+            return result;
+        };
+        auto zones = timedZones();
+        QCOMPARE(zones.size(), 3);
+        QCOMPARE(zones.at(0).value("defaultNumber").toInt(), 1);
+        QCOMPARE(zones.at(1).value("defaultNumber").toInt(), 0);
+        QCOMPARE(zones.at(2).value("defaultNumber").toInt(), 2);
+
+        // Renaming Zone 0 (TimelineStart) updates its name, persists, is undoable, and renumbers Zone 2 down to Zone 1.
+        backend.renameZone(0, "  Intro \n Act  ");
+        QCOMPARE(backend.project().initialZoneName, QString("Intro   Act"));
+        zones = timedZones();
+        QCOMPARE(zones.at(0).value("name").toString(), QString("Intro   Act"));
+        QCOMPARE(zones.at(0).value("defaultNumber").toInt(), 1);
+        QCOMPARE(zones.at(2).value("defaultNumber").toInt(), 1);
+        QVERIFY(backend.canUndo());
+
+        // Renaming Empty Zone (PictureEnd of p1) and Zone 2 (PictureStart of p2).
+        backend.renameZone(1, "Intermission");
+        backend.renameZone(2, "Chorus");
+        QCOMPARE(backend.project().pictures.at(0).endZoneName, QString("Intermission"));
+        QCOMPARE(backend.project().pictures.at(1).startZoneName, QString("Chorus"));
+
+        // Undo / Redo works for zone renames and clearing a name reverts to default numbering.
+        backend.renameZone(0, "   ");
+        QCOMPARE(backend.project().initialZoneName, QString());
+        zones = timedZones();
+        QCOMPARE(zones.at(0).value("defaultNumber").toInt(), 1);
+        backend.undo();
+        QCOMPARE(backend.project().initialZoneName, QString("Intro   Act"));
+        backend.redo();
+        QCOMPARE(backend.project().initialZoneName, QString());
+        backend.undo(); // restore "Intro   Act"
+
+        // Populating a named Empty Zone via drag carries its name onto the dropped flexible Picture's Fixed Start.
+        QVERIFY(backend.beginPictureDrag("p3"));
+        backend.previewPictureDragWithFixedStart(1, 4'000'000);
+        backend.commitPictureDrag();
+        QCOMPARE(backend.project().pictures.at(1).id, QString("p3"));
+        QCOMPARE(backend.project().pictures.at(1).startZoneName, QString("Intermission"));
+        QCOMPARE(backend.project().pictures.at(0).endZoneName, QString());
+        QCOMPARE(timedZones().at(1).value("name").toString(), QString("Intermission"));
+
+        // Transferring Fixed Start from p3 to flexible p1 (or another flexible picture) preserves startZoneName.
+        // Undo the Empty Zone drop first, make p1 flexible, and transfer p2's "Chorus" onto p1.
+        backend.undo(); // back to [p1(-, 4s), p2(8s, -), p3(-, -)]
+        QCOMPARE(timedZones().at(1).value("name").toString(), QString("Intermission"));
+
+        // Turning off a Fixed Time clears its attached zone name and re-enabling does not resurrect it.
+        backend.toggleFixedTime("p1", false, false);
+        QCOMPARE(backend.project().pictures.at(0).endZoneName, QString());
+        backend.toggleFixedTime("p1", false, true);
+        QCOMPARE(backend.project().pictures.at(0).endZoneName, QString());
+
+        // Fixed Start transfer drag carries "Chorus" from p2 to p3.
+        QVERIFY(backend.beginPictureDrag("p3"));
+        backend.previewFixedStartTransferDrag(1);
+        backend.commitPictureDrag();
+        QCOMPARE(backend.project().pictures.at(1).id, QString("p3"));
+        QCOMPARE(backend.project().pictures.at(1).startZoneName, QString("Chorus"));
+        QCOMPARE(backend.project().pictures.at(2).id, QString("p2"));
+        QCOMPARE(backend.project().pictures.at(2).startZoneName, QString());
+
+        // Temporary Timing Conflict and Soundtrack removal preserve zone names until restored.
+        backend.setFixedTime("p3", true, 99'000'000);
+        QVERIFY(!backend.timeline().conflicts.isEmpty());
+        QVERIFY(backend.timeline().zones.isEmpty());
+        backend.undo();
+        QCOMPARE(timedZones().at(0).value("name").toString(), QString("Intro   Act"));
+        QCOMPARE(timedZones().at(1).value("name").toString(), QString("Chorus"));
+
+        backend.removeSong(0);
+        QCOMPARE(backend.soundtrackDurationUs(), 0);
+        backend.undo();
+        QCOMPARE(timedZones().at(0).value("name").toString(), QString("Intro   Act"));
+        QCOMPARE(timedZones().at(1).value("name").toString(), QString("Chorus"));
+
+        // Toggling Fixed Start ON at 0:00 on the first picture transfers initialZoneName onto p1.startZoneName.
+        backend.toggleFixedTime("p1", true, true);
+        QCOMPARE(backend.project().initialZoneName, QString());
+        QCOMPARE(backend.project().pictures.at(0).startZoneName, QString("Intro   Act"));
+        QCOMPARE(timedZones().at(0).value("name").toString(), QString("Intro   Act"));
+        backend.toggleFixedTime("p1", true, false);
+        QCOMPARE(backend.project().pictures.at(0).startZoneName, QString());
+
+        // Setting Fixed Start directly (e.g. via Snap) onto a coincident Fixed End carries its zone name.
+        backend.setFixedTime("p1", false, 4'000'000);
+        backend.renameZone(1, "SecondHalf");
+        backend.toggleFixedTime("p3", true, false); // p3 is flexible in [4s..12s]
+        backend.setFixedTime("p3", true, 4'000'000);
+        QCOMPARE(backend.project().pictures.at(0).endZoneName, QString());
+        QCOMPARE(backend.project().pictures.at(1).startZoneName, QString("SecondHalf"));
+        QCOMPARE(timedZones().at(1).value("name").toString(), QString("SecondHalf"));
     }
 
     void backendDragWithFixedStartAndFixedStartTransferSupportPreviewCancelCommitAndUndo() {
@@ -3014,6 +3249,119 @@ private slots:
         QVERIFY(write(dir.filePath("theme/colors.toml"), "background = \"#fafafa\"\nforeground = \"#202020\"\n"));
         QTRY_VERIFY(theme.light());
         QCOMPARE(fixed1->property("color").value<QColor>(), QColor("#15803d"));
+
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+        QCoreApplication::removeTranslator(&translator);
+    }
+
+    void storyboardRenamesZonesInlineWithEnterBlurEscapeAndClear() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString folder = dir.filePath("Slides");
+        QVERIFY(QDir().mkdir(folder));
+
+        QImage image(16, 9, QImage::Format_RGB32);
+        image.fill(Qt::blue);
+        const QString p1Path = dir.filePath("One.png");
+        const QString p2Path = dir.filePath("Two.png");
+        QVERIFY(image.save(p1Path, "PNG"));
+        QVERIFY(image.save(p2Path, "PNG"));
+        const QString songPath = dir.filePath("Song.wav");
+        QVERIFY(write(songPath, "audio"));
+
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        QSettings settings(dir.filePath("settings.ini"), QSettings::IniFormat);
+        FakeFilePicker picker;
+        FakeMediaProcessRunner runner;
+        Backend backend(picker, settings, runner);
+
+        picker.folder = folder;
+        backend.newProject();
+        backend.importPictureUrls({QUrl::fromLocalFile(p1Path), QUrl::fromLocalFile(p2Path)});
+        backend.importSongUrls({QUrl::fromLocalFile(songPath)});
+        QTRY_COMPARE(runner.probes.size(), 1);
+        runner.completeProbe(12'000'000);
+        const QString p1Id = backend.project().pictures.at(0).id;
+        const QString p2Id = backend.project().pictures.at(1).id;
+        backend.setFixedTime(p1Id, false, 4'000'000);
+        backend.setFixedTime(p2Id, true, 8'000'000);
+
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        window->resize(1024, 900);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+
+        auto *workspace = item(window->contentItem(), "workspace");
+        QVERIFY(workspace && workspace->isVisible());
+
+        // Initial labels: Zone 1 (0..4s), Empty Zone (4..8s), Zone 2 (8..12s).
+        QTRY_COMPARE(item(workspace, "zoneName0")->property("text").toString(), QString("Zone 1"));
+        QCOMPARE(item(workspace, "zoneTime0")->property("text").toString(), QString(" · 00:00 – 00:04"));
+        QCOMPARE(item(workspace, "zoneName1")->property("text").toString(), QString("Empty Zone"));
+        QCOMPARE(item(workspace, "zoneName2")->property("text").toString(), QString("Zone 2"));
+
+        // Click Zone 1, verify empty text field with placeholder, type "Intro", commit with Enter.
+        clickItem(window, workspace, "zoneNameButton0");
+        auto *field0 = item(workspace, "zoneNameField0");
+        QVERIFY(field0 && field0->isVisible());
+        QTRY_VERIFY(field0->property("activeFocus").toBool());
+        QCOMPARE(field0->property("text").toString(), QString());
+        QCOMPARE(field0->property("placeholderText").toString(), QString("Zone 1"));
+        typeText(window, "Intro");
+        QTest::keyClick(window, Qt::Key_Return);
+
+        QTRY_COMPARE(item(workspace, "zoneName0")->property("text").toString(), QString("Intro"));
+        QCOMPARE(item(workspace, "zoneTime0")->property("text").toString(), QString(" · 00:00 – 00:04"));
+        QCOMPARE(item(workspace, "zoneName2")->property("text").toString(), QString("Zone 1"));
+
+        // Click Empty Zone, type "Gap", click away on a card to commit on focus loss.
+        clickItem(window, workspace, "zoneNameButton1");
+        auto *field1 = item(workspace, "zoneNameField1");
+        QVERIFY(field1 && field1->isVisible());
+        QTRY_VERIFY(field1->property("activeFocus").toBool());
+        QCOMPARE(field1->property("placeholderText").toString(), QString("Empty Zone"));
+        typeText(window, "Gap");
+        clickItem(window, workspace, "pictureDragHandle0");
+        QTRY_COMPARE(item(workspace, "zoneName1")->property("text").toString(), QString("Gap"));
+
+        // Reopen named Zone 0: pre-filled & selected, and fallback placeholder stays "Zone 1" (not "Zone 0");
+        // Escape cancels without saving.
+        clickItem(window, workspace, "zoneNameButton0");
+        field0 = item(workspace, "zoneNameField0");
+        QVERIFY(field0 && field0->isVisible());
+        QTRY_VERIFY(field0->property("activeFocus").toBool());
+        QCOMPARE(field0->property("text").toString(), QString("Intro"));
+        QCOMPARE(field0->property("selectedText").toString(), QString("Intro"));
+        QCOMPARE(field0->property("placeholderText").toString(), QString("Zone 1"));
+        typeText(window, "Cancelled");
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(item(workspace, "zoneName0")->isVisible());
+        QCOMPARE(item(workspace, "zoneName0")->property("text").toString(), QString("Intro"));
+
+        // Submitting blank text clears the name and restores Zone 1 / Zone 2 numbering.
+        clickItem(window, workspace, "zoneNameButton0");
+        field0 = item(workspace, "zoneNameField0");
+        QVERIFY(field0 && field0->isVisible());
+        QTRY_VERIFY(field0->property("activeFocus").toBool());
+        typeText(window, "   ");
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE(item(workspace, "zoneName0")->property("text").toString(), QString("Zone 1"));
+        QCOMPARE(item(workspace, "zoneName2")->property("text").toString(), QString("Zone 2"));
 
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);

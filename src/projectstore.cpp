@@ -38,7 +38,7 @@ QString ProjectStore::create(const QString &path, Project &project) {
     if (manifest.exists() || manifest.isSymLink())
         return tr("This folder already has a Project. Choose Open Project to load it.");
 
-    Project initial{folder, {{"version", 1}}, {}, {}};
+    Project initial{folder, {{"version", 1}}, {}, {}, {}};
     const QString error = save(initial);
     if (error.isEmpty())
         project = std::move(initial);
@@ -58,6 +58,13 @@ QString ProjectStore::open(const QString &path, Project &project) {
     if (manifest.error() != QFileDevice::NoError || data.value("version") != QJsonValue(1)
         || !data.value("pictures").isArray() || !data.value("soundtrack").isArray())
         return tr("The Project manifest in %1 is invalid or uses an unsupported version.").arg(folder);
+
+    const QJsonValue initialZoneNameValue = data.take("initialZoneName");
+    if (!initialZoneNameValue.isUndefined() && !initialZoneNameValue.isString())
+        return tr("The Project manifest in %1 is invalid or uses an unsupported version.").arg(folder);
+    const QString initialZoneName = initialZoneNameValue.isUndefined()
+        ? QString()
+        : Timeline::normalizeZoneName(initialZoneNameValue.toString());
 
     QList<Song> soundtrack;
     qint64 totalDuration = 0;
@@ -83,19 +90,31 @@ QString ProjectStore::open(const QString &path, Project &project) {
         const QString name = picture.value("name").toString();
         const QJsonValue start = picture.value("fixedStartUs");
         const QJsonValue end = picture.value("fixedEndUs");
+        const QJsonValue startZoneNameValue = picture.value("startZoneName");
+        const QJsonValue endZoneNameValue = picture.value("endZoneName");
         // A pair of distinct fallbacks distinguishes invalid values from any integer.
         if (id.isEmpty() || pictureIds.contains(id) || relativePath.isEmpty() || name.isEmpty()
             || (!start.isUndefined() && start.toInteger(0) != start.toInteger(1))
-            || (!end.isUndefined() && end.toInteger(0) != end.toInteger(1)))
+            || (!end.isUndefined() && end.toInteger(0) != end.toInteger(1))
+            || (!startZoneNameValue.isUndefined() && !startZoneNameValue.isString())
+            || (!endZoneNameValue.isUndefined() && !endZoneNameValue.isString()))
             return tr("The Project manifest in %1 is invalid or uses an unsupported version.").arg(folder);
+
+        const QString startZoneName = !start.isUndefined() && !startZoneNameValue.isUndefined()
+            ? Timeline::normalizeZoneName(startZoneNameValue.toString())
+            : QString();
+        const QString endZoneName = !end.isUndefined() && !endZoneNameValue.isUndefined()
+            ? Timeline::normalizeZoneName(endZoneNameValue.toString())
+            : QString();
 
         pictureIds.insert(id);
         pictures.append({id, relativePath, name,
                          start.isUndefined() ? std::nullopt : std::optional(start.toInteger()),
-                         end.isUndefined() ? std::nullopt : std::optional(end.toInteger())});
+                         end.isUndefined() ? std::nullopt : std::optional(end.toInteger()),
+                         startZoneName, endZoneName});
     }
 
-    project = {folder, std::move(data), std::move(soundtrack), std::move(pictures)};
+    project = {folder, std::move(data), std::move(soundtrack), std::move(pictures), initialZoneName};
     return {};
 }
 
@@ -109,16 +128,29 @@ QString ProjectStore::save(const Project &project) {
     QJsonArray pictures;
     for (const Picture &picture : project.pictures) {
         QJsonObject entry{{"id", picture.id}, {"path", picture.path}, {"name", picture.name}};
-        if (picture.fixedStartUs)
+        if (picture.fixedStartUs) {
             entry.insert("fixedStartUs", *picture.fixedStartUs);
-        if (picture.fixedEndUs)
+            const QString normalizedStart = Timeline::normalizeZoneName(picture.startZoneName);
+            if (!normalizedStart.isEmpty())
+                entry.insert("startZoneName", normalizedStart);
+        }
+        if (picture.fixedEndUs) {
             entry.insert("fixedEndUs", *picture.fixedEndUs);
+            const QString normalizedEnd = Timeline::normalizeZoneName(picture.endZoneName);
+            if (!normalizedEnd.isEmpty())
+                entry.insert("endZoneName", normalizedEnd);
+        }
         pictures.append(entry);
     }
 
     QJsonObject manifestData = project.manifest;
     manifestData.insert("pictures", pictures);
     manifestData.insert("soundtrack", soundtrack);
+    const QString normalizedInitial = Timeline::normalizeZoneName(project.initialZoneName);
+    if (normalizedInitial.isEmpty())
+        manifestData.remove("initialZoneName");
+    else
+        manifestData.insert("initialZoneName", normalizedInitial);
     const QByteArray data = QJsonDocument(manifestData).toJson();
     if (!manifest.open(QIODevice::WriteOnly) || manifest.write(data) != data.size() || !manifest.commit())
         return tr("Could not save the Project manifest in %1.").arg(project.folder);

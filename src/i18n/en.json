@@ -1,4 +1,5 @@
 {
+    " · %1 – %2": " · %1 – %2",
     "%1 (mm:ss.t)": "%1 (mm:ss.t)",
     "%1 / %2": "%1 / %2",
     "%1 Pictures": "%1 Pictures",
@@ -44,7 +45,7 @@
     "Could not write a temporary video frame.": "Could not write a temporary video frame.",
     "Could not write the video export manifest.": "Could not write the video export manifest.",
     "Dismiss": "Dismiss",
-    "Empty Zone · %1 – %2": "Empty Zone · %1 – %2",
+    "Empty Zone": "Empty Zone",
     "Export": "Export",
     "Export Video": "Export Video",
     "Export canceled.": "Export canceled.",
@@ -111,5 +112,5 @@
     "Undo": "Undo",
     "Unscheduled Pictures": "Unscheduled Pictures",
     "You are about to remove %1 Pictures.": "You are about to remove %1 Pictures.",
-    "Zone %1 · %2 – %3": "Zone %1 · %2 – %3"
+    "Zone %1": "Zone %1"
 }

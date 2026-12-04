@@ -7,7 +7,14 @@
 
 namespace Timeline {
 
-Derived deriveTimeline(const QList<Song> &songs, const QList<Picture> &pictures) {
+QString normalizeZoneName(QString name) {
+    name.replace('\r', ' ');
+    name.replace('\n', ' ');
+    return name.trimmed();
+}
+
+Derived deriveTimeline(const QList<Song> &songs, const QList<Picture> &pictures,
+                       const QString &initialZoneName) {
     Derived result;
     for (const Song &song : songs) {
         if (song.durationUs <= 0)
@@ -21,8 +28,10 @@ Derived deriveTimeline(const QList<Song> &songs, const QList<Picture> &pictures)
     struct Anchor {
         qsizetype slot;
         Time time;
+        ZoneAnchor opener;
+        QString name;
     };
-    QList<Anchor> boundaries{{0, 0}};
+    QList<Anchor> boundaries{{0, 0, {ZoneAnchorKind::TimelineStart, {}}, normalizeZoneName(initialZoneName)}};
     auto outsideSoundtrack = [&](const std::optional<Time> &value) {
         return result.durationUs > 0 && value && (*value < 0 || *value > result.durationUs);
     };
@@ -43,10 +52,16 @@ Derived deriveTimeline(const QList<Song> &songs, const QList<Picture> &pictures)
 
         const auto &start = picture.fixedStartUs;
         const auto &end = picture.fixedEndUs;
-        if (start)
-            boundaries.append({index, *picture.fixedStartUs});
-        if (end)
-            boundaries.append({index + 1, *picture.fixedEndUs});
+        if (start) {
+            boundaries.append({index, *picture.fixedStartUs,
+                               {ZoneAnchorKind::PictureStart, picture.id},
+                               normalizeZoneName(picture.startZoneName)});
+        }
+        if (end) {
+            boundaries.append({index + 1, *picture.fixedEndUs,
+                               {ZoneAnchorKind::PictureEnd, picture.id},
+                               normalizeZoneName(picture.endZoneName)});
+        }
         for (const auto &time : {start, end}) {
             if (time && previousMaximum && *time < *previousMaximum)
                 flagOverlap(picture);
@@ -68,16 +83,20 @@ Derived deriveTimeline(const QList<Song> &songs, const QList<Picture> &pictures)
     }
     if (result.durationUs == 0 || !result.conflicts.isEmpty())
         return result;
-    boundaries.append({pictures.size(), result.durationUs});
+    boundaries.append({pictures.size(), result.durationUs, {}, {}});
 
     for (qsizetype index = 1; index < boundaries.size(); ++index) {
-        const auto [first, start] = boundaries.at(index - 1);
-        const auto [last, end] = boundaries.at(index);
+        const auto &opening = boundaries.at(index - 1);
+        const auto &closing = boundaries.at(index);
+        const qsizetype first = opening.slot;
+        const Time start = opening.time;
+        const qsizetype last = closing.slot;
+        const Time end = closing.time;
         const qsizetype count = last - first;
         if (count == 0 && start == end)
             continue;
 
-        Zone zone{start, end, {}};
+        Zone zone{start, end, {}, opening.opener, opening.name};
         if (count > 0) {
             const Time quotient = (end - start) / count;
             const Time remainder = (end - start) % count;
@@ -94,6 +113,13 @@ Derived deriveTimeline(const QList<Song> &songs, const QList<Picture> &pictures)
 }
 
 namespace {
+Picture *findPictureById(QList<Picture> &pictures, const QString &pictureId) {
+    const auto found = std::find_if(pictures.begin(), pictures.end(), [&](const Picture &entry) {
+        return entry.id == pictureId;
+    });
+    return found == pictures.end() ? nullptr : &*found;
+}
+
 std::optional<qsizetype> findFlexiblePicture(const QList<Picture> &pictures, const QString &pictureId) {
     const auto found = std::find_if(pictures.cbegin(), pictures.cend(), [&](const Picture &entry) {
         return entry.id == pictureId;
@@ -203,6 +229,43 @@ QList<Picture> previewBulkMoveToTime(const QList<Picture> &base, const QStringLi
     return candidate;
 }
 
+QList<Picture> previewEmptyZoneDrop(const QList<Picture> &base, const QString &baseInitialZoneName,
+                                    const Derived &timeline, const QStringList &pictureIds,
+                                    qsizetype slot, Time fixedStartUs, QString &outInitialZoneName) {
+    outInitialZoneName = baseInitialZoneName;
+    if (slot < 0 || slot > base.size())
+        return base;
+    const auto indices = selectedIndicesInOrder(base, pictureIds);
+    if (indices.isEmpty())
+        return base;
+
+    auto candidate = pictureIds.size() == 1
+        ? previewMoveWithFixedStart(base, pictureIds.first(), slot, fixedStartUs)
+        : previewBulkMoveToTime(base, pictureIds, slot, fixedStartUs);
+
+    const Picture &baseLeading = base.at(indices.first());
+    if (baseLeading.fixedStartUs || baseLeading.fixedEndUs)
+        return candidate;
+
+    qsizetype zoneSlot = 0;
+    for (const auto &zone : timeline.zones) {
+        if (zone.pictures.isEmpty() && zone.startUs == fixedStartUs && zoneSlot == slot) {
+            if (Picture *candLeading = findPictureById(candidate, baseLeading.id)) {
+                if (zone.opener.kind == ZoneAnchorKind::TimelineStart) {
+                    candLeading->startZoneName = std::exchange(outInitialZoneName, QString());
+                } else if (zone.opener.kind == ZoneAnchorKind::PictureEnd
+                           && !pictureIds.contains(zone.opener.pictureId)) {
+                    if (Picture *opener = findPictureById(candidate, zone.opener.pictureId))
+                        candLeading->startZoneName = std::exchange(opener->endZoneName, QString());
+                }
+            }
+            break;
+        }
+        zoneSlot += zone.pictures.size();
+    }
+    return candidate;
+}
+
 QList<Picture> previewFixedStartTransfer(const QList<Picture> &base, const QString &pictureId,
                                          qsizetype targetSlot) {
     return previewFixedStartTransfer(base, QStringList{pictureId}, targetSlot);
@@ -221,7 +284,9 @@ QList<Picture> previewFixedStartTransfer(const QList<Picture> &base, const QStri
 
     auto candidate = base;
     candidate[leading].fixedStartUs = *candidate.at(targetSlot).fixedStartUs;
+    candidate[leading].startZoneName = candidate.at(targetSlot).startZoneName;
     candidate[targetSlot].fixedStartUs.reset();
+    candidate[targetSlot].startZoneName.clear();
     moveGroupToSlot(candidate, indices, targetSlot);
     return candidate;
 }
