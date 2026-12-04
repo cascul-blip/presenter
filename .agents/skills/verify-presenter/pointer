@@ -1,0 +1,97 @@
+#!/usr/bin/env python3
+
+import os
+from pathlib import Path
+import socket
+import struct
+import sys
+import time
+
+
+def uints(*values):
+    return struct.pack(f"={len(values)}I", *values)
+
+
+def request(stream, object_id, opcode, payload=b""):
+    stream.sendall(uints(object_id, ((8 + len(payload)) << 16) | opcode) + payload)
+
+
+def timestamp():
+    return int(time.monotonic() * 1000) % (1 << 32)
+
+
+def sync(stream, reader, callback_id):
+    request(stream, 1, 0, uints(callback_id))
+    manager = None
+    while header := reader.read(8):
+        object_id, size_opcode = struct.unpack("=II", header)
+        size, opcode = size_opcode >> 16, size_opcode & 0xffff
+        payload = reader.read(size - 8)
+        if object_id == callback_id and opcode == 0:
+            return manager
+        if object_id == 1 and opcode == 0:
+            raise RuntimeError(f"Wayland protocol error: {payload[12:].rstrip(bytes(1)).decode()}")
+        if object_id == 2 and opcode == 0:
+            name, length = struct.unpack_from("=II", payload)
+            if payload[8:8 + length] == b"zwlr_virtual_pointer_manager_v1\0":
+                manager = name
+    raise RuntimeError("The compositor disconnected")
+
+
+def main():
+    runtime = Path(os.environ["XDG_RUNTIME_DIR"])
+    display = os.environ["WAYLAND_DISPLAY"]
+    if runtime.parent.name != "session" or not runtime.parent.parent.name.startswith("presenter-verify."):
+        raise ValueError("Use control to select a private verification display")
+    if not display.startswith("wayland-") or Path(display).name != display:
+        raise ValueError("Expected a private Wayland socket name")
+    action, *arguments = sys.argv[1:]
+    numbers = list(map(int, arguments))
+    expected = {"click": 2, "drag": 4, "scroll": 3}
+    if action not in expected or len(numbers) != expected[action]:
+        raise ValueError("Use click X Y, drag X1 Y1 X2 Y2, or scroll X Y STEPS")
+    points = numbers[:4] if action == "drag" else numbers[:2]
+    width, height = 1280, 900
+    if any(not 0 <= value < limit for value, limit in zip(points, (width, height) * 2)):
+        raise ValueError("Pointer coordinates must lie within the screenshot")
+    if action == "scroll" and not -20 <= numbers[2] <= 20:
+        raise ValueError("Scroll takes between -20 and 20 steps")
+
+    with socket.socket(socket.AF_UNIX) as stream:
+        stream.settimeout(3)
+        stream.connect(str(runtime / display))
+        with stream.makefile("rb") as reader:
+            request(stream, 1, 1, uints(2))
+            manager = sync(stream, reader, 3)
+            if manager is None:
+                raise RuntimeError("The display does not support a virtual pointer")
+            interface = b"zwlr_virtual_pointer_manager_v1\0"
+            padded = interface.ljust((len(interface) + 3) & ~3, b"\0")
+            request(stream, 2, 0, uints(manager, len(interface)) + padded + uints(1, 4))
+            request(stream, 4, 0, uints(0, 5))
+            request(stream, 5, 1, uints(timestamp(), *points[:2], width, height))
+            request(stream, 5, 4)
+            sync(stream, reader, 6)
+            time.sleep(0.10)
+            if action == "scroll":
+                steps = numbers[2]
+                request(stream, 5, 5, uints(0))
+                request(stream, 5, 7, struct.pack("=IIii", timestamp(), 0, steps * 15 * 256, steps))
+            else:
+                request(stream, 5, 2, uints(timestamp(), 0x110, 1))
+                request(stream, 5, 4)
+                if action == "drag":
+                    request(stream, 5, 1, uints(timestamp(), *points[2:], width, height))
+                    request(stream, 5, 4)
+                time.sleep(0.12)
+                request(stream, 5, 2, uints(timestamp(), 0x110, 0))
+            request(stream, 5, 4)
+            sync(stream, reader, 7)
+            time.sleep(0.10)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, RuntimeError, ValueError) as error:
+        sys.exit(str(error))

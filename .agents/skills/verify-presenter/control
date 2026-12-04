@@ -1,0 +1,192 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+skill="$(cd -- "$(dirname -- "$0")" && pwd)"
+root="$(cd -- "$skill/../../.." && pwd)"
+fail() { printf '%s\n' "$*" >&2; exit 1; }
+
+if [[ "${1:-}" == launch ]]; then
+    for dependency in sway swaymsg grim wtype python3 jq dbus-run-session dbus-update-activation-environment gdbus ffmpeg; do
+        command -v "$dependency" >/dev/null || fail "Missing dependency: $dependency"
+    done
+    [[ -x "$root/build/presenter" ]] || fail "Run ./bin/build first."
+    run="$(mktemp -d /tmp/presenter-verify.XXXXXXXX)"
+    mkdir -m 700 "$run/evidence" "$run/session"
+    mkdir -m 700 "$run/session/runtime" "$run/session/home" "$run/session/home/media" "$run/session/home/Project"
+    printf 'Run directory: %s\n' "$run"
+    unset DISPLAY WAYLAND_DISPLAY SWAYSOCK DBUS_SESSION_BUS_ADDRESS
+    unset OMARCHY_LOOK_SCREENSHOT OMARCHY_LOOK_SIZE OMARCHY_LOOK_KEYS OMARCHY_LOOK_DELAY_MS
+    session_home="$run/session/home"
+    export XDG_RUNTIME_DIR="$run/session/runtime"
+    export XDG_CONFIG_HOME="$session_home/.config" XDG_DATA_HOME="$session_home/.local/share"
+    export XDG_CACHE_HOME="$session_home/.cache" XDG_STATE_HOME="$session_home/.local/state"
+    export XDG_CURRENT_DESKTOP=sway XDG_SESSION_TYPE=wayland LANG=C.UTF-8
+    export GSETTINGS_BACKEND=memory
+    export WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1
+    export QT_QPA_PLATFORM=wayland QT_QUICK_BACKEND=software
+    mkdir -m 700 "$run/session/services"
+    for service in org.freedesktop.portal.Desktop org.freedesktop.portal.Documents \
+        org.freedesktop.impl.portal.PermissionStore org.freedesktop.impl.portal.desktop.gtk; do
+        descriptor="/usr/share/dbus-1/services/$service.service"
+        if [[ ! -r "$descriptor" ]]; then
+            rm -rf -- "$run/session"
+            fail "Missing $descriptor. Install the desktop portal and GTK backend."
+        fi
+        ln -s -- "$descriptor" "$run/session/services/"
+    done
+    cat > "$run/session/bus.conf" <<CONFIG
+<busconfig>
+  <type>session</type>
+  <listen>unix:tmpdir=$XDG_RUNTIME_DIR</listen>
+  <servicedir>$run/session/services</servicedir>
+  <policy context="default">
+    <allow send_destination="*"/>
+    <allow receive_sender="*"/>
+    <allow own="*"/>
+  </policy>
+</busconfig>
+CONFIG
+    if ! env HOME="$session_home" dbus-run-session --config-file="$run/session/bus.conf" -- "$0" _session "$run" \
+        2> "$run/evidence/session.log"; then
+        rm -rf -- "$run/session"
+        fail "Session exited with an error. See $run/evidence."
+    fi
+    exit 0
+fi
+
+[[ $# -ge 2 ]] || fail "Usage: control launch | {doctor|shot|tree|click|drag|scroll|key|stop} RUN [args]"
+action="$1"
+run="$2"
+shift 2
+[[ "$run" =~ ^/tmp/presenter-verify\.[a-zA-Z0-9]+$ && -d "$run/evidence" ]] ||
+    fail "Use the run directory printed by control launch."
+state="$run/session"
+evidence="$run/evidence"
+
+if [[ "$action" == _session ]]; then
+    [[ "${XDG_RUNTIME_DIR:-}" == "$state/runtime" ]] || fail "Use control launch to start a session."
+    app_pid=
+    sway_pid=
+    cleanup() {
+        if [[ -n "$app_pid" ]]; then
+            kill "$app_pid" 2>/dev/null || true
+            wait "$app_pid" 2>/dev/null || true
+        fi
+        if [[ -n "$sway_pid" ]]; then
+            kill "$sway_pid" 2>/dev/null || true
+            wait "$sway_pid" 2>/dev/null || true
+        fi
+        rm -rf -- "$state"
+    }
+    trap cleanup EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    for color in red green blue amber; do
+        image_color="$color"
+        [[ "$color" != amber ]] || image_color=orange
+        ffmpeg -nostdin -loglevel error -f lavfi -i "color=$image_color:s=640x360" \
+            -frames:v 1 -threads 1 -update 1 "$state/home/media/$color.png"
+    done
+    for track in 1 2; do
+        ffmpeg -nostdin -loglevel error -f lavfi -i "sine=frequency=$((track * 330)):duration=4" "$state/home/media/Track $track.wav"
+    done
+    cat > "$state/sway.conf" <<'CONFIG'
+output HEADLESS-1 resolution 1280x900
+xwayland disable
+default_border none
+focus_follows_mouse no
+seat seat0 fallback true
+for_window [app_id="xdg-desktop-portal-gtk"] floating enable
+CONFIG
+    sway -c "$state/sway.conf" > "$evidence/sway.log" 2>&1 &
+    sway_pid=$!
+    export SWAYSOCK="$XDG_RUNTIME_DIR/sway-ipc.$UID.$sway_pid.sock"
+    for ((attempt=0; attempt<100; attempt++)); do
+        [[ ! -S "$SWAYSOCK" ]] || break
+        kill -0 "$sway_pid" 2>/dev/null || fail "Sway exited. See $evidence/sway.log."
+        sleep .1
+    done
+    [[ -S "$SWAYSOCK" ]] || fail "Sway IPC failed to start. See $evidence/sway.log."
+    shopt -s nullglob
+    for ((attempt=0; attempt<100; attempt++)); do
+        displays=("$XDG_RUNTIME_DIR"/wayland-*)
+        if [[ -S "${displays[0]:-}" ]]; then break; fi
+        sleep .1
+    done
+    [[ -S "${displays[0]:-}" ]] || fail "Wayland socket missing. See $evidence/sway.log."
+    export WAYLAND_DISPLAY="${displays[0]##*/}"
+    mkdir -p "$XDG_CONFIG_HOME/xdg-desktop-portal"
+    printf '[preferred]\ndefault=gtk\n' > "$XDG_CONFIG_HOME/xdg-desktop-portal/portals.conf"
+    dbus-update-activation-environment WAYLAND_DISPLAY SWAYSOCK XDG_CURRENT_DESKTOP
+    gdbus introspect --session --dest org.freedesktop.portal.Desktop \
+        --object-path /org/freedesktop/portal/desktop > "$evidence/portal.log" 2>&1 ||
+        fail "The desktop portal failed. See $evidence/portal.log."
+    grep -q 'interface org.freedesktop.portal.FileChooser' "$evidence/portal.log" ||
+        fail "The desktop portal lacks FileChooser. Install the GTK portal backend."
+    sha256sum "$root/build/presenter" > "$evidence/build.sha256"
+    git -C "$root" rev-parse HEAD > "$evidence/revision"
+    git -C "$root" status --short > "$evidence/working-tree.txt"
+    "$root/build/presenter" > "$evidence/presenter.log" 2>&1 &
+    app_pid=$!
+    for ((attempt=0; attempt<100; attempt++)); do
+        if swaymsg -t get_tree | jq -e --argjson pid "$app_pid" \
+            'any(.. | objects; .app_id? == "presenter" and .pid? == $pid)' >/dev/null; then
+            printf '%s\n' "$SWAYSOCK" "$WAYLAND_DISPLAY" "$app_pid" > "$state/connection"
+            printf 'Ready. Evidence: %s\n' "$evidence"
+            wait -n "$app_pid" "$sway_pid"
+            exit
+        fi
+        kill -0 "$app_pid" 2>/dev/null || fail "Presenter exited. See $evidence/presenter.log."
+        sleep .1
+    done
+    fail "Presenter did not map a window. See $evidence/presenter.log."
+fi
+
+if [[ "$action" == stop && ! -d "$state" ]]; then exit 0; fi
+[[ -s "$state/connection" ]] || fail "Session is unavailable. Read the launch output and $evidence."
+mapfile -t connection < "$state/connection"
+export XDG_RUNTIME_DIR="$state/runtime"
+export SWAYSOCK="${connection[0]}" WAYLAND_DISPLAY="${connection[1]}"
+app_pid="${connection[2]}"
+[[ "$SWAYSOCK" == "$XDG_RUNTIME_DIR/"sway-ipc.*.sock && -S "$SWAYSOCK" &&
+   "$WAYLAND_DISPLAY" == wayland-* && -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]] ||
+    fail "The run's private display is unavailable."
+
+sway_command() { swaymsg -q -- "$*"; }
+log_action() { printf '%s %q\n' "$(date -Iseconds)" "$action $*" >> "$evidence/actions.log"; }
+
+case "$action" in
+    doctor)
+        [[ "$(readlink "/proc/$app_pid/exe")" == "$root/build/presenter" ]] ||
+            fail "The run's Presenter process no longer matches the build."
+        sha256sum --status -c "$evidence/build.sha256" || fail "The build changed. Restart the run."
+        swaymsg -t get_tree | jq -e --argjson pid "$app_pid" \
+            '.. | objects | select(.app_id? == "presenter" and .pid? == $pid) | {pid, name, focused, visible, rect}'
+        ;;
+    tree) swaymsg -t get_tree ;;
+    shot)
+        [[ $# == 1 && "$1" =~ ^[a-zA-Z0-9_-]+$ ]] || fail "Use one screenshot name without an extension."
+        grim -o HEADLESS-1 "$evidence/$1.png"
+        log_action "$@"
+        printf '%s\n' "$evidence/$1.png"
+        ;;
+    click|drag|scroll)
+        log_action "$@"
+        "$skill/pointer" "$action" "$@"
+        ;;
+    key)
+        [[ $# -gt 0 ]] || fail "Pass wtype arguments, for example -M ctrl -k n -m ctrl."
+        log_action "$@"
+        wtype -s 180 "$@" -s 120
+        ;;
+    stop)
+        log_action
+        sway_command exit 2>/dev/null || true
+        for ((attempt=0; attempt<100; attempt++)); do
+            [[ -d "$state" ]] || exit 0
+            sleep .1
+        done
+        fail "Session did not clean up. Inspect the original launch terminal."
+        ;;
+    *) fail "Unknown action: $action" ;;
+esac
