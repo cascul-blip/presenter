@@ -3,9 +3,8 @@ import QtQuick.Controls
 import QtQuick.Controls.Material
 import QtQuick.Layouts
 
-Rectangle {
+Item {
     id: inspector
-    required property color panelColor
     required property color secondaryText
     required property color conflictColor
     required property var selectedPictureIds
@@ -19,24 +18,20 @@ Rectangle {
     readonly property var timing: dragTiming || picture
     readonly property bool canEditTiming: backend.soundtrackDurationUs > 0 && backend.draggedPictureId === ""
 
+    readonly property bool hasTimingConflicts: timing !== null && timing.conflicts.length > 0
+
+    readonly property real minimumAutomaticBodyHeight: picture ? Math.min(110, implicitHeight) : implicitHeight
+
     objectName: "inspector"
-    color: panelColor
-    radius: theme.radius
-    border.width: timing && timing.conflicts.length > 0 ? 1 : 0
-    border.color: conflictColor
+    implicitHeight: picture ? detailsContent.implicitHeight
+        : selectedPictureIds.length > 1 ? multiSelection.implicitHeight : selectionHint.implicitHeight
 
     ColumnLayout {
         anchors.fill: parent
-        anchors.margins: 12
         spacing: 6
 
         Label {
-            Layout.fillWidth: true
-            text: qsTr("Picture Inspector")
-            font.pixelSize: 16
-            font.weight: Font.DemiBold
-        }
-        Label {
+            id: selectionHint
             Layout.fillWidth: true
             Layout.fillHeight: true
             visible: inspector.selectedPictureIds.length === 0
@@ -45,6 +40,7 @@ Rectangle {
             color: inspector.secondaryText
         }
         ColumnLayout {
+            id: multiSelection
             objectName: "multiSelectionSummary"
             Layout.fillWidth: true
             Layout.fillHeight: true
@@ -72,17 +68,20 @@ Rectangle {
             Layout.fillHeight: true
             visible: inspector.picture !== null
             clip: true
-            contentWidth: availableWidth - 12
+            contentWidth: Math.max(0, availableWidth - 12)
+            contentHeight: detailsContent.implicitHeight
             ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
 
             ColumnLayout {
+                id: detailsContent
                 width: details.contentWidth
+                height: implicitHeight
                 spacing: 4
 
                 Image {
                     objectName: "inspectedPictureImage"
                     Layout.fillWidth: true
-                    Layout.preferredHeight: Math.min(124, width * 9 / 16)
+                    Layout.preferredHeight: Math.min(124, detailsContent.width * 9 / 16)
                     source: inspector.picture ? inspector.picture.source : ""
                     sourceSize.width: 640
                     sourceSize.height: 360
