@@ -719,11 +719,18 @@ QVariantList Backend::pictures() const {
 
 QVariantList Backend::storyboard() const {
     const QVariantList cards = pictures();
+    const auto &songs = m_project.soundtrack;
     QVariantList rows;
     qsizetype slot = 0;
     qsizetype seam = 0;
-    auto seamMap = [](qsizetype seamIndex, Timeline::Time timeUs, qsizetype dropSlot) {
-        return QVariantMap{{"kind", "seam"}, {"index", seamIndex}, {"timeUs", timeUs}, {"slot", dropSlot}};
+    auto seamMap = [&](qsizetype seamIndex, Timeline::Time timeUs, qsizetype dropSlot) {
+        return QVariantMap{{"kind", "seam"}, {"index", seamIndex}, {"timeUs", timeUs}, {"slot", dropSlot},
+                           {"name", songs.at(seamIndex + 1).name}};
+    };
+    auto appendZone = [&](QVariantMap row) {
+        if (rows.isEmpty() && !songs.isEmpty())
+            row.insert("openingSong", QVariantMap{{"name", songs.first().name}, {"timeUs", 0}});
+        rows.append(row);
     };
     auto appendSeams = [&](Timeline::Time end) {
         while (seam < m_timeline.songSeams.size() && m_timeline.songSeams.at(seam) <= end) {
@@ -735,8 +742,8 @@ QVariantList Backend::storyboard() const {
         QVariantList segments;
         if (!cards.isEmpty())
             segments.append(QVariantMap{{"kind", "pictures"}, {"pictures", cards}});
-        rows.append(QVariantMap{{"kind", "zone"}, {"timed", false}, {"slot", 0},
-                                {"pictures", cards}, {"segments", segments}});
+        appendZone({{"kind", "zone"}, {"timed", false}, {"slot", 0},
+                    {"pictures", cards}, {"segments", segments}});
         appendSeams(m_timeline.durationUs);
     }
     int nextDefaultNumber = 1;
@@ -776,12 +783,11 @@ QVariantList Backend::storyboard() const {
                 });
             }
         }
-        rows.append(QVariantMap{{"kind", "zone"}, {"index", index}, {"timed", true},
-                               {"name", zone.name}, {"defaultNumber", defaultNumber},
-                               {"startUs", zone.startUs}, {"endUs", zone.endUs},
-                               {"slot", zoneStartSlot},
-                               {"pictures", cards.mid(zoneStartSlot, zone.pictures.size())},
-                               {"segments", segments}});
+        appendZone({{"kind", "zone"}, {"index", index}, {"timed", true},
+                    {"name", zone.name}, {"defaultNumber", defaultNumber},
+                    {"startUs", zone.startUs}, {"endUs", zone.endUs},
+                    {"slot", zoneStartSlot}, {"pictures", cards.mid(zoneStartSlot, zone.pictures.size())},
+                    {"segments", segments}});
         slot += zone.pictures.size();
     }
     appendSeams(m_timeline.durationUs);

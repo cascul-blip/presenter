@@ -459,11 +459,21 @@ private slots:
         const QString second = dir.filePath("Second.m4a");
         QVERIFY(write(first, "one"));
         QVERIFY(write(second, "two"));
+        QVERIFY(!item(workspace, "songOpening"));
         picker.files = {QUrl::fromLocalFile(first)};
         click("importSongsButton");
         QTRY_VERIFY(!runner.probes.isEmpty());
         runner.completeProbe(1'250'000);
-        QTRY_VERIFY(item(workspace, "songTitle0"));
+        QTRY_VERIFY(item(workspace, "songTitle0") && item(workspace, "songOpening"));
+        auto *openingSong = item(workspace, "songOpening");
+        auto *firstZoneLabel = item(workspace, "zoneName0");
+        auto *firstPicture = item(workspace, "pictureCard0");
+        QVERIFY(firstZoneLabel && firstPicture);
+        QCOMPARE(openingSong->property("text").toString(), QString("First.wav · 00:00"));
+        QTRY_VERIFY(firstZoneLabel->mapToScene({0, firstZoneLabel->height()}).y()
+                    <= openingSong->mapToScene({0, 0}).y());
+        QTRY_VERIFY(openingSong->mapToScene({0, openingSong->height()}).y()
+                    <= firstPicture->mapToScene({0, 0}).y());
 
         auto dropFiles = [&](const QList<QUrl> &urls) {
             QMimeData dragData;
@@ -517,20 +527,22 @@ private slots:
         QTRY_VERIFY(!runner.probes.isEmpty());
         runner.completeProbe(2'500'000);
         QTRY_VERIFY(item(workspace, "songTitle1") && item(workspace, "songSeam0"));
-        QCOMPARE(item(workspace, "songSeam0")->property("text").toString(), QString("Song Seam · 00:01"));
+        QCOMPARE(item(workspace, "songSeam0")->property("text").toString(), QString("Second.m4a · 00:01"));
 
         click("moveSongUp1");
         QTRY_COMPARE(item(workspace, "songTitle0")->property("text").toString(), QString("Second.m4a"));
-        QTRY_COMPARE(item(workspace, "songSeam0")->property("text").toString(), QString("Song Seam · 00:03"));
+        QTRY_COMPARE(item(workspace, "songOpening")->property("text").toString(), QString("Second.m4a · 00:00"));
+        QTRY_COMPARE(item(workspace, "songSeam0")->property("text").toString(), QString("First.wav · 00:03"));
         const QString copy = backend.soundtrack().first().toMap().value("path").toString();
         click("removeSong0");
         QTRY_VERIFY(!item(workspace, "songSeam0"));
+        QTRY_COMPARE(item(workspace, "songOpening")->property("text").toString(), QString("First.wav · 00:00"));
         QCOMPARE(read(QDir(picker.folder).filePath(copy)), QByteArray("two"));
         QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
         QTRY_VERIFY(item(workspace, "songSeam0"));
-        QTRY_COMPARE(item(workspace, "songSeam0")->property("text").toString(), QString("Song Seam · 00:03"));
+        QTRY_COMPARE(item(workspace, "songSeam0")->property("text").toString(), QString("First.wav · 00:03"));
         click("undoButton");
-        QTRY_COMPARE(item(workspace, "songSeam0")->property("text").toString(), QString("Song Seam · 00:01"));
+        QTRY_COMPARE(item(workspace, "songSeam0")->property("text").toString(), QString("Second.m4a · 00:01"));
         click("redoButton");
         QTRY_COMPARE(item(workspace, "songTitle0")->property("text").toString(), QString("Second.m4a"));
         QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier | Qt::ShiftModifier);

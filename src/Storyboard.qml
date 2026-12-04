@@ -321,10 +321,11 @@ Rectangle {
                             Rectangle {
                                 id: seamRoot
                                 readonly property var seamData: parent ? parent.modelData : null
-                                property bool dropHighlighted: seamData !== null
+                                readonly property bool isDropTarget: !!seamData && seamData.index !== undefined
+                                property bool dropHighlighted: isDropTarget
                                     && board.highlightedSeamIndex === seamData.index
 
-                                objectName: seamData ? "songSeamDrop" + seamData.index : "songSeamDrop"
+                                objectName: isDropTarget ? "songSeamDrop" + seamData.index : ""
                                 width: parent ? parent.width : 0
                                 implicitHeight: Math.max(seamRow.implicitHeight + 12, 28)
                                 radius: theme.radius
@@ -334,7 +335,10 @@ Rectangle {
                                 border.color: theme.accent
                                 border.width: dropHighlighted ? 1 : 0
 
-                                Component.onCompleted: board.seamItems.push(seamRoot)
+                                Component.onCompleted: {
+                                    if (isDropTarget)
+                                        board.seamItems.push(seamRoot)
+                                }
                                 Component.onDestruction: {
                                     const registered = board.seamItems.indexOf(seamRoot)
                                     if (registered >= 0)
@@ -350,19 +354,27 @@ Rectangle {
                                     anchors.rightMargin: 6
                                     spacing: 12
                                     Rectangle {
+                                        id: leadingSeamLine
                                         Layout.preferredHeight: 1
-                                        Layout.preferredWidth: 20
+                                        implicitWidth: 20
                                         color: theme.accent
                                     }
                                     Label {
-                                        objectName: seamRoot.seamData ? "songSeam" + seamRoot.seamData.index : "songSeam"
+                                        objectName: seamRoot.isDropTarget ? "songSeam" + seamRoot.seamData.index : "songOpening"
+                                        Layout.maximumWidth: Math.max(0, seamRow.width - leadingSeamLine.implicitWidth
+                                            - 2 * seamRow.spacing - trailingSeamLine.Layout.minimumWidth)
                                         text: seamRoot.seamData
-                                            ? qsTr("Song Seam · %1").arg(board.formatTime(seamRoot.seamData.timeUs))
+                                            ? qsTr("%2 · %1").arg(board.formatTime(seamRoot.seamData.timeUs))
+                                                .arg(seamRoot.seamData.name)
                                             : ""
+                                        textFormat: Text.PlainText
+                                        elide: Text.ElideMiddle
                                         color: board.secondaryText
                                     }
                                     Rectangle {
+                                        id: trailingSeamLine
                                         Layout.fillWidth: true
+                                        Layout.minimumWidth: 20
                                         Layout.preferredHeight: 1
                                         color: theme.accent
                                     }
@@ -550,6 +562,15 @@ Rectangle {
                                             visible: !zoneRoot.editingName
                                             Layout.fillWidth: true
                                         }
+                                    }
+
+                                    Loader {
+                                        readonly property var modelData: zoneData.openingSong
+                                        Layout.fillWidth: true
+                                        Layout.preferredHeight: item ? item.implicitHeight : 0
+                                        active: !!modelData
+                                        visible: active
+                                        sourceComponent: seam
                                     }
 
                                     Rectangle {

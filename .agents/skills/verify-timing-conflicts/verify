@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+skill_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+repo_dir=$(git -C "$skill_dir" rev-parse --show-toplevel)
+source_file=${1:-"$repo_dir/src/timeline.cpp"}
+build_dir=$(mktemp -d)
+trap 'rm -rf -- "$build_dir"' EXIT
+
+read -r -a qt_flags <<< "$(pkg-config --cflags --libs Qt6Core)"
+"${CXX:-c++}" -std=c++20 -O2 -fPIC -I "$repo_dir/src" \
+    "$skill_dir/check.cpp" "$source_file" "${qt_flags[@]}" -o "$build_dir/check"
+"$build_dir/check"
