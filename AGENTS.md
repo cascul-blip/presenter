@@ -11,3 +11,10 @@ Use the default triage vocabulary. See `docs/agents/triage-labels.md` when inter
 ### Domain docs
 
 This repo uses a single-context layout. See `docs/agents/domain.md` before exploring domain concepts or architecture decisions.
+
+### Verification
+
+- Run `./bin/test` for the full lint, build, and CTest suite.
+- Run `./bin/test --case <TestFunction>` to run a single test case quickly.
+- Run `./bin/lint` for `qmllint` on `src/*.qml`.
+- Every `qsTr()`/`tr()` literal in `src/` must appear in `src/i18n/en.json` in alphabetical order (checked by `englishCatalogListsEveryString`).
