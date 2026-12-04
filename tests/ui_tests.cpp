@@ -321,6 +321,7 @@ private slots:
             backend.removeSong(backend.soundtrack().size() - 1);
 
         window->resize(1080, 860);
+        QTRY_COMPARE(window->size(), QSize(1080, 860));
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!details->isVisible());
         QTRY_COMPARE(soundtrack->height(), twoSongsHeight);
@@ -373,6 +374,7 @@ private slots:
         QVERIFY(!engine.rootObjects().isEmpty());
         auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
         QVERIFY(window);
+        window->resize(1080, 860);
         QVERIFY(QTest::qWaitForWindowExposed(window));
         window->requestActivate();
         QVERIFY(QTest::qWaitForWindowActive(window));
@@ -575,7 +577,10 @@ private slots:
         runner.completeProbe(2'500'000);
         QTRY_VERIFY(item(workspace, "snapFixedEnd")->isEnabled());
         QTRY_VERIFY(!item(workspace, "pictureCard0")->property("hasTimingConflict").toBool());
+        auto *snapButton = item(workspace, "snapFixedEnd");
+        QSignalSpy snapClicks(snapButton, SIGNAL(clicked()));
         click("snapFixedEnd");
+        QCOMPARE(snapClicks.size(), 1);
         auto *snapMenu = window->findChild<QObject *>("snapFixedEndMenu");
         QVERIFY(snapMenu);
         QTRY_VERIFY(snapMenu->property("opened").toBool());
