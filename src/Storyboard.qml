@@ -15,6 +15,12 @@ Rectangle {
     signal selectionReplaced(string pictureId)
     signal backgroundClicked()
 
+    readonly property var thumbnailSizes: [
+        { name: "Small", label: qsTr("Small"), width: 122 },
+        { name: "Medium", label: qsTr("Medium"), width: 164 },
+        { name: "Large", label: qsTr("Large"), width: 240 }
+    ]
+    property int thumbnailSizeIndex: 1
     property var cardItems: []
     property var seamItems: []
     property string insertionCard: ""
@@ -263,16 +269,62 @@ Rectangle {
         anchors.margins: 20
         spacing: 12
 
-        RowLayout {
+        GridLayout {
+            id: header
+            readonly property bool sizesFitInline: width >= heading.implicitWidth + importButton.implicitWidth
+                + thumbnailControls.implicitWidth + 2 * columnSpacing
+
             Layout.fillWidth: true
+            columns: sizesFitInline ? 3 : 2
+            columnSpacing: 8
+
             Label {
+                id: heading
+                Layout.row: 0
+                Layout.column: 0
                 Layout.fillWidth: true
                 text: qsTr("Storyboard")
                 font.pixelSize: 20
                 font.weight: Font.DemiBold
+                elide: Text.ElideRight
             }
+
+            ButtonGroup {
+                id: thumbnailGroup
+            }
+
+            RowLayout {
+                id: thumbnailControls
+                Layout.row: header.sizesFitInline ? 0 : 1
+                Layout.column: header.sizesFitInline ? 1 : 0
+                Layout.columnSpan: header.sizesFitInline ? 1 : 2
+                Layout.alignment: Qt.AlignRight
+                Layout.minimumWidth: 0
+                spacing: 4
+
+                Repeater {
+                    model: board.thumbnailSizes
+                    delegate: Button {
+                        required property int index
+                        required property var modelData
+
+                        objectName: "storyboardThumbnail" + modelData.name
+                        Layout.minimumWidth: 0
+                        text: modelData.label
+                        checkable: true
+                        checked: board.thumbnailSizeIndex === index
+                        ButtonGroup.group: thumbnailGroup
+                        Material.roundedScale: theme.radius
+                        onClicked: board.thumbnailSizeIndex = index
+                    }
+                }
+            }
+
             Button {
+                id: importButton
                 objectName: "importPicturesButton"
+                Layout.row: 0
+                Layout.column: header.sizesFitInline ? 2 : 1
                 text: qsTr("Import Pictures")
                 Material.roundedScale: theme.radius
                 onClicked: backend.importPictures()
@@ -387,16 +439,11 @@ Rectangle {
                             Flow {
                                 id: cards
                                 readonly property var flowData: parent ? parent.modelData : null
-                                readonly property var flowPictures: flowData ? flowData.pictures : []
                                 width: parent ? parent.width : 0
                                 spacing: 10
-                                readonly property int columns: Math.max(1, Math.min(flowPictures.length,
-                                    Math.floor((width + spacing) / 122)))
-                                readonly property int cardWidth: Math.max(1, Math.min(174,
-                                    Math.floor((width + spacing) / columns - spacing)))
 
                                 Repeater {
-                                    model: cards.flowPictures
+                                    model: cards.flowData ? cards.flowData.pictures : []
                                     onItemAdded: (index, item) => board.cardItems.push(item)
                                     onItemRemoved: (index, item) => {
                                         const registered = board.cardItems.indexOf(item)
@@ -406,7 +453,7 @@ Rectangle {
                                     delegate: PictureCard {
                                         id: card
                                         required property var modelData
-                                        width: cards.cardWidth
+                                        width: Math.min(cards.width, board.thumbnailSizes[board.thumbnailSizeIndex].width)
                                         picture: modelData
                                         panelColor: board.panelColor
                                         secondaryText: board.secondaryText

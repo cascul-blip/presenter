@@ -196,6 +196,74 @@ private slots:
     }
 
 
+    void storyboardThumbnailPresetsResizeAndReflowPictures() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Translator translator(dir.filePath("language"));
+        Theme theme(dir.path());
+        QSettings settings(dir.filePath("settings.ini"), QSettings::IniFormat);
+        FakeFilePicker picker;
+        picker.folder = dir.filePath("Slides");
+        QVERIFY(QDir().mkdir(picker.folder));
+        FakeMediaProcessRunner runner;
+        Backend backend(picker, settings, runner);
+        backend.newProject();
+
+        QImage picture(16, 9, QImage::Format_RGB32);
+        picture.fill(Qt::blue);
+        QList<QUrl> files;
+        for (int index = 0; index < 4; ++index) {
+            const QString path = dir.filePath(QString("Picture%1.png").arg(index));
+            QVERIFY(picture.save(path));
+            files.append(QUrl::fromLocalFile(path));
+        }
+        backend.importPictureUrls(files);
+
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+
+        auto *workspace = item(window->contentItem(), "workspace");
+        QVERIFY(workspace);
+        auto *small = item(workspace, "storyboardThumbnailSmall");
+        auto *medium = item(workspace, "storyboardThumbnailMedium");
+        auto *large = item(workspace, "storyboardThumbnailLarge");
+        auto *first = item(workspace, "pictureCard0");
+        auto *last = item(workspace, "pictureCard3");
+        QVERIFY(small && medium && large && first && last);
+        QVERIFY(medium->property("checked").toBool());
+        const qreal mediumWidth = first->width();
+        clickItem(window, workspace, "pictureDragHandle0");
+        QTRY_VERIFY(first->property("selected").toBool());
+
+        clickItem(window, workspace, small->objectName());
+        QTRY_VERIFY(first->width() < mediumWidth);
+        QVERIFY(small->property("checked").toBool());
+        QVERIFY(!medium->property("checked").toBool());
+        QTRY_COMPARE(last->y(), first->y());
+
+        clickItem(window, workspace, large->objectName());
+        QTRY_VERIFY(first->width() > mediumWidth);
+        QTRY_VERIFY(last->y() > first->y());
+        QVERIFY(first->property("selected").toBool());
+
+        window->resize(window->minimumWidth(), window->minimumHeight());
+        clickItem(window, workspace, medium->objectName());
+        QTRY_COMPARE(first->width(), mediumWidth);
+        clickItem(window, workspace, "rightPaneToggle");
+        QTRY_VERIFY(!item(workspace, "rightPane")->isVisible());
+        clickItem(window, workspace, small->objectName());
+        QTRY_VERIFY(first->width() < mediumWidth);
+        QVERIFY(first->property("selected").toBool());
+    }
+
+
     void rightPaneResizesAndSoundtrackFitsItsSongsByDefault() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
@@ -602,7 +670,11 @@ private slots:
         click("fixedStartCheck");
         QTRY_COMPARE(backend.project().pictures.at(0).fixedStartUs.value_or(-1), 0);
 
+        QSignalSpy dragFrames(window, &QQuickWindow::frameSwapped);
+        window->update();
+        QTRY_VERIFY(!dragFrames.isEmpty());
         auto *fixedDrag = item(workspace, "pictureDragHandle0");
+        QVERIFY(fixedDrag);
         const QPoint fixedOrigin = fixedDrag->mapToScene({1, 20}).toPoint();
         const QPoint fixedDestination = fixedDrag->mapToScene({fixedDrag->width() + 8, 20}).toPoint();
         QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, fixedOrigin);
@@ -1243,6 +1315,7 @@ private slots:
         QVERIFY(targetFixedCard);
         const QPoint drag0Origin = item(workspace, "pictureDragHandle0")->mapToScene(QPointF(20, 20)).toPoint();
         const QPoint leftHalfTarget = targetFixedCard->mapToScene(QPointF(10, 20)).toPoint();
+        QVERIFY(scroll->contains(scroll->mapFromScene(leftHalfTarget)));
         QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, drag0Origin);
         QTest::mouseMove(window, leftHalfTarget);
         QTRY_COMPARE(backend.draggedPictureIds(), QStringList({id0, id1}));
