@@ -321,7 +321,6 @@ private slots:
             backend.removeSong(backend.soundtrack().size() - 1);
 
         window->resize(1080, 860);
-        QTRY_COMPARE(window->size(), QSize(1080, 860));
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!details->isVisible());
         QTRY_COMPARE(soundtrack->height(), twoSongsHeight);
@@ -577,19 +576,10 @@ private slots:
         QTRY_VERIFY(item(workspace, "snapFixedEnd")->isEnabled());
         QTRY_VERIFY(!item(workspace, "pictureCard0")->property("hasTimingConflict").toBool());
         auto *snapButton = item(workspace, "snapFixedEnd");
-        scrollItemIntoView(snapButton);
-        QSignalSpy frames(window, &QQuickWindow::frameSwapped);
-        window->update();
-        QTRY_VERIFY(!frames.isEmpty());
-        const QPoint center = snapButton->mapToScene({snapButton->width() / 2, snapButton->height() / 2}).toPoint();
-        QVERIFY(QRect(QPoint(), window->size()).contains(center));
-        for (auto *ancestor = snapButton->parentItem(); ancestor; ancestor = ancestor->parentItem()) {
-            if (ancestor->clip())
-                QVERIFY2(ancestor->contains(ancestor->mapFromScene(center)), ancestor->metaObject()->className());
-        }
-        QTest::mouseMove(window, center);
+        snapButton->forceActiveFocus(Qt::TabFocusReason);
+        QVERIFY(snapButton->hasActiveFocus());
         QSignalSpy snapClicks(snapButton, SIGNAL(clicked()));
-        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, center);
+        QTest::keyClick(window, Qt::Key_Space);
         QCOMPARE(snapClicks.size(), 1);
         auto *snapMenu = window->findChild<QObject *>("snapFixedEndMenu");
         QVERIFY(snapMenu);

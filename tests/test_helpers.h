@@ -138,7 +138,14 @@ inline void typeText(QQuickWindow *window, const QString &text) {
     }
 }
 
-inline void scrollItemIntoView(QQuickItem *target) {
+inline void clickItem(QQuickWindow *window, QQuickItem *root, const QString &name,
+                      Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
+    // A delegate exists before Qt Quick positions its children.
+    QSignalSpy frames(window, &QQuickWindow::frameSwapped);
+    window->update();
+    QTRY_VERIFY(!frames.isEmpty());
+    auto *target = item(root, name);
+    QVERIFY(target && target->isVisible());
     for (auto *ancestor = target->parentItem(); ancestor; ancestor = ancestor->parentItem()) {
         const QVariant contentY = ancestor->property("contentY");
         if (!contentY.isValid())
@@ -148,17 +155,6 @@ inline void scrollItemIntoView(QQuickItem *target) {
         ancestor->setProperty("contentY", qBound(0.0, contentY.toReal() + controlY - ancestor->height() / 2,
                                                  qMax(0.0, extent - ancestor->height())));
     }
-}
-
-inline void clickItem(QQuickWindow *window, QQuickItem *root, const QString &name,
-                      Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
-    // A delegate exists before Qt Quick positions its children.
-    QSignalSpy frames(window, &QQuickWindow::frameSwapped);
-    window->update();
-    QTRY_VERIFY(!frames.isEmpty());
-    auto *target = item(root, name);
-    QVERIFY(target && target->isVisible());
-    scrollItemIntoView(target);
     const QPoint center = target->mapToScene(QPointF(target->width() / 2, target->height() / 2)).toPoint();
     QTest::mouseClick(window, Qt::LeftButton, modifiers, center);
 }
