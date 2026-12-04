@@ -8,6 +8,7 @@ Item {
     required property color panelColor
     required property color secondaryText
     property bool shortcutsEnabled: true
+    property bool rightPaneVisible: true
     property var selectedPictureIds: []
     property string selectionAnchorId: ""
     readonly property color conflictColor: theme.light ? "#b42318" : "#ff7373"
@@ -180,6 +181,12 @@ Item {
                 Material.roundedScale: theme.radius
                 onClicked: backend.startExport()
             }
+            Button {
+                objectName: "rightPaneToggle"
+                text: page.rightPaneVisible ? qsTr("Hide Right Pane") : qsTr("Show Right Pane")
+                Material.roundedScale: theme.radius
+                onClicked: page.rightPaneVisible = !page.rightPaneVisible
+            }
         }
 
         RowLayout {
@@ -202,148 +209,17 @@ Item {
                 onBackgroundClicked: { page.clearSelection() }
             }
 
-            ColumnLayout {
-                id: dock
-                Layout.minimumWidth: 360
-                Layout.maximumWidth: 360
+            RightPane {
+                objectName: "rightPane"
+                Layout.preferredWidth: 360
                 Layout.fillHeight: true
-                spacing: 16
-
-                Preview {
-                    Layout.fillWidth: true
-                    dockHeight: dock.height
-                    secondaryText: page.secondaryText
-                    formatTime: page.formatTime
-                }
-                PictureInspector {
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    Layout.minimumHeight: 88
-                    Layout.preferredHeight: page.selectedPictureIds.length === 1 ? 205
-                        : (page.selectedPictureIds.length > 1 ? 140 : 110)
-                    panelColor: page.panelColor
-                    secondaryText: page.secondaryText
-                    conflictColor: page.conflictColor
-                    formatTime: page.formatTime
-                    selectedPictureIds: page.selectedPictureIds
-                    onRemoveSelectedRequested: page.requestRemoveSelected()
-                }
-                Rectangle {
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    Layout.preferredHeight: 230
-                    color: page.panelColor
-                    radius: theme.radius
-
-                    ColumnLayout {
-                        anchors.fill: parent
-                        anchors.margins: 16
-                        spacing: 8
-                        RowLayout {
-                            Layout.fillWidth: true
-                            Label {
-                                Layout.fillWidth: true
-                                text: qsTr("Soundtrack")
-                                font.pixelSize: 16
-                                font.weight: Font.DemiBold
-                            }
-                            Label {
-                                visible: songList.count > 0
-                                text: qsTr("%1 total").arg(page.formatTime(backend.soundtrackDurationUs))
-                                color: page.secondaryText
-                            }
-                        }
-                        RowLayout {
-                            Layout.fillWidth: true
-                            Button {
-                                objectName: "importSongsButton"
-                                text: qsTr("Import Songs")
-                                Material.roundedScale: theme.radius
-                                onClicked: backend.importSongs()
-                            }
-                            Label {
-                                Layout.fillWidth: true
-                                visible: backend.importingSongs
-                                text: qsTr("Importing songs…")
-                                color: page.secondaryText
-                                elide: Text.ElideRight
-                            }
-                        }
-                        Item {
-                            Layout.fillWidth: true
-                            Layout.fillHeight: true
-
-                            Label {
-                                anchors.fill: parent
-                                visible: songList.count === 0 && !backend.importingSongs
-                                text: qsTr("No songs in the Soundtrack.")
-                                wrapMode: Text.Wrap
-                                color: page.secondaryText
-                            }
-                            ListView {
-                                id: songList
-                                anchors.fill: parent
-                                clip: true
-                                model: backend.soundtrack
-                                ScrollBar.vertical: ScrollBar {}
-                                delegate: RowLayout {
-                                    required property int index
-                                    required property var modelData
-                                    width: ListView.view.width - 8
-                                    spacing: 2
-
-                                    ColumnLayout {
-                                        Layout.fillWidth: true
-                                        spacing: 2
-                                        Label {
-                                            objectName: "songTitle" + index
-                                            Layout.fillWidth: true
-                                            text: modelData.name
-                                            elide: Text.ElideRight
-                                            textFormat: Text.PlainText
-                                        }
-                                        Label {
-                                            text: page.formatTime(modelData.durationUs)
-                                            color: page.secondaryText
-                                        }
-                                    }
-                                    ToolButton {
-                                        id: moveUp
-                                        objectName: "moveSongUp" + index
-                                        Layout.preferredWidth: 34
-                                        enabled: index > 0
-                                        text: "↑"
-                                        Accessible.name: qsTr("Move song up")
-                                        ToolTip.text: moveUp.Accessible.name
-                                        ToolTip.visible: hovered
-                                        onClicked: backend.moveSong(index, index - 1)
-                                    }
-                                    ToolButton {
-                                        id: moveDown
-                                        objectName: "moveSongDown" + index
-                                        Layout.preferredWidth: 34
-                                        enabled: index + 1 < songList.count
-                                        text: "↓"
-                                        Accessible.name: qsTr("Move song down")
-                                        ToolTip.text: moveDown.Accessible.name
-                                        ToolTip.visible: hovered
-                                        onClicked: backend.moveSong(index, index + 1)
-                                    }
-                                    ToolButton {
-                                        id: remove
-                                        objectName: "removeSong" + index
-                                        Layout.preferredWidth: 34
-                                        text: "×"
-                                        Accessible.name: qsTr("Remove song")
-                                        ToolTip.text: remove.Accessible.name
-                                        ToolTip.visible: hovered
-                                        onClicked: backend.removeSong(index)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+                visible: page.rightPaneVisible
+                panelColor: page.panelColor
+                secondaryText: page.secondaryText
+                conflictColor: page.conflictColor
+                formatTime: page.formatTime
+                selectedPictureIds: page.selectedPictureIds
+                onRemoveSelectedRequested: page.requestRemoveSelected()
             }
         }
     }

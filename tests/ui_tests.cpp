@@ -196,6 +196,157 @@ private slots:
     }
 
 
+    void rightPaneResizesAndSoundtrackFitsItsSongsByDefault() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QStringList songs{"First.wav", "Second.wav", "Third.wav"};
+        for (const QString &song : songs)
+            QVERIFY(write(dir.filePath(song), "audio"));
+
+        Translator translator(dir.filePath("language"));
+        Theme theme(dir.path());
+        QSettings settings(dir.filePath("settings.ini"), QSettings::IniFormat);
+        FakeFilePicker picker;
+        picker.folder = dir.filePath("Slides");
+        QVERIFY(QDir().mkdir(picker.folder));
+        FakeMediaProcessRunner runner;
+        Backend backend(picker, settings, runner);
+        backend.newProject();
+
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        window->resize(1080, 860);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+
+        auto *workspace = item(window->contentItem(), "workspace");
+        QVERIFY(workspace);
+        auto *pane = item(workspace, "rightPane");
+        auto *storyboard = item(workspace, "storyboard");
+        auto *soundtrack = item(workspace, "soundtrackSection");
+        auto *list = item(workspace, "songList");
+        auto *total = item(workspace, "soundtrackSectionSummary");
+        QVERIFY(pane && storyboard && soundtrack && list && total);
+
+        auto importSong = [&](int index) {
+            backend.importSongUrls({QUrl::fromLocalFile(dir.filePath(songs.at(index)))});
+            QTRY_VERIFY(!runner.probes.isEmpty());
+            runner.completeProbe(15'000'000);
+        };
+        importSong(0);
+        importSong(1);
+        QTRY_COMPARE(list->property("count").toInt(), 2);
+        QTRY_COMPARE(list->height(), list->property("contentHeight").toReal());
+        const qreal twoSongsHeight = soundtrack->height();
+
+        importSong(2);
+        QTRY_COMPARE(list->property("count").toInt(), 3);
+        QTRY_VERIFY(soundtrack->height() > twoSongsHeight);
+        QTRY_COMPARE(list->height(), list->property("contentHeight").toReal());
+        QCOMPARE(total->property("text").toString(), QString("00:45 total"));
+
+        backend.removeSong(2);
+        QTRY_COMPARE(soundtrack->height(), twoSongsHeight);
+        QTRY_COMPARE(list->height(), list->property("contentHeight").toReal());
+        clickItem(window, workspace, "soundtrackSectionToggle");
+        QTRY_VERIFY(!list->isVisible() && total->isVisible());
+        QTRY_VERIFY(soundtrack->height() < twoSongsHeight);
+        QCOMPARE(total->property("text").toString(), QString("00:30 total"));
+
+        const qreal openStoryboardWidth = storyboard->width();
+        clickItem(window, workspace, "rightPaneToggle");
+        QTRY_VERIFY(!pane->isVisible() && storyboard->width() > openStoryboardWidth);
+        clickItem(window, workspace, "rightPaneToggle");
+        QTRY_VERIFY(pane->isVisible() && total->isVisible() && !list->isVisible());
+        clickItem(window, workspace, "soundtrackSectionToggle");
+        QTRY_VERIFY(list->isVisible());
+        QTRY_COMPARE(soundtrack->height(), twoSongsHeight);
+
+        QImage pictureImage(16, 9, QImage::Format_RGB32);
+        pictureImage.fill(Qt::blue);
+        const QString picture = dir.filePath("Preview.png");
+        QVERIFY(pictureImage.save(picture));
+        backend.importPictureUrls({QUrl::fromLocalFile(picture)});
+        QTRY_VERIFY(item(workspace, "pictureDragHandle0"));
+        clickItem(window, workspace, "pictureDragHandle0");
+
+        auto *monitor = item(workspace, "previewMonitor");
+        auto *details = item(workspace, "pictureInspectorDetails");
+        QVERIFY(monitor && details);
+        QTRY_VERIFY(details->isVisible());
+        window->resize(1080, 720);
+        QTRY_VERIFY(monitor->width() > 240 && details->height() > 152);
+
+        auto fitsInPane = [pane](QQuickItem *view) {
+            const qreal top = view->mapToItem(pane, QPointF(0, 0)).y();
+            return top >= 0 && top + view->height() <= pane->height();
+        };
+        QTRY_VERIFY(fitsInPane(monitor) && fitsInPane(details));
+
+        const qreal normalMonitorHeight = monitor->height();
+        window->resize(760, 540);
+        QTRY_VERIFY(monitor->height() < normalMonitorHeight);
+        QTRY_VERIFY(fitsInPane(monitor) && fitsInPane(details));
+        QTRY_VERIFY(fitsInPane(total));
+        const qreal shortMonitorHeight = monitor->height();
+        const qreal shortInspectorHeight = details->height();
+        QVERIFY(shortMonitorHeight > 0 && shortInspectorHeight > 0);
+        importSong(2);
+        QTRY_COMPARE(list->property("count").toInt(), 3);
+        QTRY_COMPARE(monitor->height(), shortMonitorHeight);
+        QTRY_COMPARE(details->height(), shortInspectorHeight);
+        QTRY_VERIFY(fitsInPane(monitor) && fitsInPane(details));
+
+        for (int index = 3; index < 12; ++index) {
+            const QString path = dir.filePath(QString("Song%1.wav").arg(index));
+            QVERIFY(write(path, "audio"));
+            backend.importSongUrls({QUrl::fromLocalFile(path)});
+            QTRY_VERIFY(!runner.probes.isEmpty());
+            runner.completeProbe(15'000'000);
+        }
+        QTRY_COMPARE(list->property("count").toInt(), 12);
+        QTRY_VERIFY(list->property("contentHeight").toReal() > list->height());
+        QTRY_COMPARE(monitor->height(), shortMonitorHeight);
+        QTRY_COMPARE(details->height(), shortInspectorHeight);
+        list->setProperty("contentY", list->property("contentHeight").toReal() - list->height());
+        QTRY_VERIFY(item(workspace, "removeSong11"));
+        clickItem(window, workspace, "removeSong11");
+        QTRY_COMPARE(list->property("count").toInt(), 11);
+        while (backend.soundtrack().size() > 2)
+            backend.removeSong(backend.soundtrack().size() - 1);
+
+        window->resize(1080, 860);
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!details->isVisible());
+        QTRY_COMPARE(soundtrack->height(), twoSongsHeight);
+
+        const QStringList sections{"previewSection", "inspectorSection", "soundtrackSection"};
+        for (const QString &name : sections) {
+            auto *section = item(workspace, name);
+            auto *handle = item(workspace, name + "ResizeHandle");
+            QVERIFY(section && handle && handle->isVisible());
+            const qreal expandedHeight = section->height();
+            const QPoint origin = handle->mapToScene({handle->width() / 2, handle->height() / 2}).toPoint();
+            const QPoint target = origin + QPoint(0, 32);
+            QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, origin);
+            QTest::mouseMove(window, target);
+            QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, target);
+            QTRY_VERIFY(section->height() > expandedHeight);
+            const qreal resizedHeight = section->height();
+            clickItem(window, workspace, name + "Toggle");
+            QTRY_VERIFY(!handle->isVisible() && section->height() < expandedHeight);
+            clickItem(window, workspace, name + "Toggle");
+            QTRY_VERIFY(handle->isVisible());
+            QTRY_COMPARE(section->height(), resizedHeight);
+        }
+    }
+
+
     void windowOpensTheWorkspaceAndEditsTheSoundtrack() {
         // A temp language and theme, so the test never depends on the desktop's.
         QTemporaryDir dir;

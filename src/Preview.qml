@@ -3,37 +3,23 @@ import QtQuick.Controls
 import QtQuick.Controls.Material
 import QtQuick.Layouts
 
-ColumnLayout {
+Item {
     id: preview
-    required property color secondaryText
-    required property var formatTime
-    required property real dockHeight
-    // Leave room for the controls, Inspector, and Soundtrack in short windows.
-    readonly property real monitorWidth: Math.min(width, 240, Math.max(176, (dockHeight - 320) * 16 / 9))
+    readonly property real aspectRatio: 16 / 9
+    readonly property real preferredMonitorHeight: width / aspectRatio
+    readonly property int spacing: 6
+    readonly property real controlsAndSpacingHeight: controls.implicitHeight + spacing
+    readonly property real minimumAutomaticBodyHeight: controlsAndSpacingHeight + Math.min(72, preferredMonitorHeight)
+    readonly property real minimumBodyHeight: controlsAndSpacingHeight + 40
     readonly property bool hasSoundtrack: backend.soundtrackDurationUs > 0
-    spacing: 6
 
-    RowLayout {
-        Layout.fillWidth: true
-        Label {
-            Layout.fillWidth: true
-            text: qsTr("Preview")
-            font.pixelSize: 16
-            font.weight: Font.DemiBold
-        }
-        Label {
-            objectName: "previewTime"
-            text: qsTr("%1 / %2").arg(preview.formatTime(backend.previewPositionUs, true))
-                                .arg(preview.formatTime(backend.soundtrackDurationUs, true))
-            color: preview.secondaryText
-        }
-    }
+    implicitHeight: controlsAndSpacingHeight + preferredMonitorHeight
 
     Rectangle {
         objectName: "previewMonitor"
-        Layout.alignment: Qt.AlignHCenter
-        Layout.preferredWidth: preview.monitorWidth
-        Layout.preferredHeight: preview.monitorWidth * 9 / 16
+        anchors.horizontalCenter: parent.horizontalCenter
+        width: Math.min(parent.width, Math.max(0, controls.y - preview.spacing) * preview.aspectRatio)
+        height: width / preview.aspectRatio
         color: "black"
         radius: theme.radius
 
@@ -49,8 +35,11 @@ ColumnLayout {
     }
 
     RowLayout {
-        Layout.fillWidth: true
-        spacing: 6
+        id: controls
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        spacing: preview.spacing
 
         Button {
             objectName: "previewPlayButton"
