@@ -7,6 +7,9 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 "$root/bin/lint"
 "$root/bin/build"
 
+export QT_QPA_PLATFORM=offscreen
+export QT_QPA_PLATFORMTHEME=
+
 if [ "${1-}" = "--case" ]; then
   shift
   if [ "$#" -lt 1 ]; then
@@ -15,13 +18,14 @@ if [ "${1-}" = "--case" ]; then
   fi
   case_name="$1"
   shift
+  export QT_QUICK_BACKEND=software
   for suite in timeline_tests backend_tests ui_tests presenter_export_tests; do
     if "$root/build/$suite" -functions 2>/dev/null | grep -Fxq "${case_name}()"; then
-      exec env QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software "$root/build/$suite" "$case_name" "$@"
+      exec "$root/build/$suite" "$case_name" "$@"
     fi
   done
   echo "Unknown test case: $case_name" >&2
   exit 1
 fi
 
-QT_QPA_PLATFORM=offscreen ctest --test-dir "$root/build" --output-on-failure --no-tests=error "$@"
+ctest --test-dir "$root/build" --output-on-failure --no-tests=error "$@"

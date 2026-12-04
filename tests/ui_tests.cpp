@@ -886,6 +886,9 @@ private slots:
         QTest::keyClick(window, Qt::Key_Tab);
         QTRY_COMPARE(fixedEndTime->property("text").toString(), QString("−00:01.5"));
 
+        backend.setFixedTime("one", false, 1'100'000);
+        QTRY_COMPARE(fixedEndTime->property("text").toString(), QString("00:01.1"));
+
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);
     }
