@@ -15,7 +15,7 @@ ScrollView {
     readonly property real surplus: Math.max(0, availableHeight - 2 * sections.spacing
         - soundtrackSection.headerHeight - previewSection.reservedHeight - inspectorSection.reservedHeight)
     readonly property real previewGrowth: Math.min(previewSection.availableGrowth,
-        Math.max(surplus / 2, surplus - inspectorSection.availableGrowth))
+        Math.max(pane.availableHeight < 520 ? 0 : surplus / 2, surplus - inspectorSection.availableGrowth))
 
     clip: true
     contentWidth: availableWidth
@@ -31,7 +31,7 @@ ScrollView {
         width: Math.max(0, pane.availableWidth - paneScrollBar.implicitWidth)
         x: pane.mirrored ? paneScrollBar.implicitWidth : 0
         height: implicitHeight
-        spacing: 8
+        spacing: pane.availableHeight < 520 ? 8 : 12
 
         PaneSection {
             id: previewSection
@@ -39,6 +39,7 @@ ScrollView {
             Layout.fillWidth: true
             title: qsTr("Preview")
             summaryObjectName: "previewTime"
+            summaryOnlyWhenMinimized: true
             panelColor: pane.panelColor
             secondaryText: pane.secondaryText
             summary: qsTr("%1 / %2").arg(pane.formatTime(backend.previewPositionUs, true))
@@ -52,6 +53,8 @@ ScrollView {
             Preview {
                 id: preview
                 anchors.fill: parent
+                secondaryText: pane.secondaryText
+                formatTime: pane.formatTime
             }
         }
 
@@ -62,13 +65,15 @@ ScrollView {
             title: qsTr("Picture Inspector")
             panelColor: pane.panelColor
             secondaryText: pane.secondaryText
+            summary: inspector.picture
+                ? qsTr("%1 / %2").arg(String(inspector.picture.slot + 1).padStart(2, "0")).arg(backend.pictures.length)
+                : ""
             preferredBodyHeight: inspector.implicitHeight
             minimumAutomaticBodyHeight: inspector.minimumAutomaticBodyHeight
             minimumBodyHeight: 72
             allocatedGrowth: pane.surplus - pane.previewGrowth
             maximumHeight: pane.availableHeight
-            border.width: inspector.hasTimingConflicts ? 1 : 0
-            border.color: pane.conflictColor
+            border.color: inspector.hasTimingConflicts ? pane.conflictColor : theme.colors.selection
 
             PictureInspector {
                 id: inspector

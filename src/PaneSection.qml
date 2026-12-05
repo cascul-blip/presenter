@@ -14,6 +14,7 @@ Rectangle {
     property real minimumAutomaticBodyHeight: preferredBodyHeight
     property real allocatedGrowth: availableGrowth
     property string summary: ""
+    property bool summaryOnlyWhenMinimized: false
     property string summaryObjectName: objectName + "Summary"
     property bool minimized: false
     property real requestedHeight: 0
@@ -28,7 +29,9 @@ Rectangle {
 
     implicitHeight: reservedHeight + Math.min(availableGrowth, allocatedGrowth)
     color: panelColor
-    radius: theme.radius
+    radius: Math.max(8, theme.radius)
+    border.width: 1
+    border.color: theme.colors.selection
     clip: true
 
     function clampManualHeight(height: real): real {
@@ -40,27 +43,32 @@ Rectangle {
         anchors.top: parent.top
         anchors.left: parent.left
         anchors.right: parent.right
-        anchors.leftMargin: 12
-        anchors.rightMargin: 6
-        height: disclosure.implicitHeight
-        spacing: 8
+        anchors.leftMargin: 14
+        anchors.rightMargin: 8
+        height: section.maximumHeight < 520 ? 36 : 42
+        spacing: 6
 
         Label {
             Layout.fillWidth: true
             text: section.title
             elide: Text.ElideRight
-            font.pixelSize: 16
+            font.pixelSize: 14
             font.weight: Font.DemiBold
         }
         Label {
             objectName: section.summaryObjectName
-            visible: text.length > 0
+            visible: text.length > 0 && (!section.summaryOnlyWhenMinimized || section.minimized)
             text: section.summary
             color: section.secondaryText
+            font.family: "monospace"
+            font.pixelSize: 11
         }
         ToolButton {
             id: disclosure
             objectName: section.objectName + "Toggle"
+            Layout.preferredWidth: 25
+            Layout.preferredHeight: 30
+            padding: 0
             text: section.minimized ? "▴" : "▾"
             Accessible.name: section.minimized ? qsTr("Expand %1").arg(section.title)
                                               : qsTr("Minimize %1").arg(section.title)
@@ -112,9 +120,10 @@ Rectangle {
 
         Rectangle {
             anchors.centerIn: parent
-            width: 32
-            height: 3
-            radius: 1.5
+            width: 28
+            height: 2
+            radius: 1
+            opacity: handle.containsMouse || handle.pressed || section.requestedHeight > 0 ? 1 : 0.55
             color: handle.containsMouse || handle.pressed ? theme.accent : theme.colors.selection
         }
     }

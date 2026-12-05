@@ -1,6 +1,7 @@
 #include <QDir>
 #include <QDragEnterEvent>
 #include <QDropEvent>
+#include <QFont>
 #include <QImage>
 #include <QMimeData>
 #include <QPointer>
@@ -153,6 +154,7 @@ private slots:
         QTRY_VERIFY(scrubber->isEnabled() && play->isEnabled());
         QTRY_VERIFY(item(window->contentItem(), "previewSongSeam0"));
         QTRY_VERIFY(monitor->width() > 0 && scrubber->width() > 0);
+        QVERIFY(waitForFrame(window));
         QVERIFY(qAbs(monitor->width() * 9 / 16 - monitor->height()) < 1);
 
         const auto scrubPoint = [&](qreal fraction) {
@@ -255,7 +257,8 @@ private slots:
 
         window->resize(window->minimumWidth(), window->minimumHeight());
         clickItem(window, workspace, medium->objectName());
-        QTRY_COMPARE(first->width(), mediumWidth);
+        QTRY_VERIFY(first->width() > small->width() && first->width() < mediumWidth);
+        QTRY_VERIFY(last->y() > first->y());
         clickItem(window, workspace, "rightPaneToggle");
         QTRY_VERIFY(!item(workspace, "rightPane")->isVisible());
         clickItem(window, workspace, small->objectName());
@@ -760,8 +763,6 @@ private slots:
         auto *workspace = item(window->contentItem(), "workspace");
         QVERIFY(workspace && workspace->isVisible());
 
-        // 1. With 2 songs (0..1:00, 1:00..2:00) and 3 flexible Pictures, Song Seam 0 renders
-        // inside storyboardZone0 vertically between [P1, P2] above and [P3] below.
         auto *zone0 = item(workspace, "storyboardZone0");
         auto *seamDrop0 = item(workspace, "songSeamDrop0");
         auto *card0 = item(workspace, "pictureCard0");
@@ -774,6 +775,19 @@ private slots:
         QVERIFY(card0->mapToScene(QPointF(0, card0->height())).y() <= seamDrop0->mapToScene(QPointF(0, 0)).y() + 1);
         QVERIFY(card1->mapToScene(QPointF(0, card1->height())).y() <= seamDrop0->mapToScene(QPointF(0, 0)).y() + 1);
         QVERIFY(card2->mapToScene(QPointF(0, 0)).y() >= seamDrop0->mapToScene(QPointF(0, seamDrop0->height())).y() - 1);
+
+        window->resize(1440, 1400);
+        const auto sceneOrigin = [](QQuickItem *entry) { return entry->mapToScene({0, 0}); };
+        QTRY_VERIFY(qAbs(sceneOrigin(card1).y() - sceneOrigin(seamDrop0).y()) <= 1);
+        QVERIFY(qAbs(sceneOrigin(card2).y() - sceneOrigin(seamDrop0).y()) <= 1);
+        QVERIFY(sceneOrigin(card1).x() < sceneOrigin(seamDrop0).x());
+        QVERIFY(sceneOrigin(seamDrop0).x() < sceneOrigin(card2).x());
+        clickItem(window, workspace, "songSeamDrop0");
+        QTRY_COMPARE(backend.previewPositionUs(), 60'000'000);
+        clickItem(window, workspace, "pictureDragHandle1");
+        QTRY_COMPARE(backend.previewPositionUs(), 40'000'000);
+        window->resize(1024, 1400);
+        QTRY_VERIFY(sceneOrigin(card1).y() < sceneOrigin(seamDrop0).y());
 
         auto dragItemTo = [&](QQuickItem *handle, const QPoint &destination) {
             const QPoint origin = handle->mapToScene(QPointF(handle->width() / 2.0, 20.0)).toPoint();
@@ -835,10 +849,9 @@ private slots:
         QCOMPARE(backend.project().pictures.at(0).fixedStartUs.value_or(-1), 60'000'000);
         QCOMPARE(backend.project().pictures.at(0).fixedEndUs.value_or(-1), 70'000'000);
 
-        // 4. Empty Zone 0 (0..1:00) is visible; dragging flexible P3 onto it highlights the Empty Zone
-        // and sets P3's Fixed Start = 0:00.
         QTRY_VERIFY(item(workspace, "blackZone0") && item(workspace, "blackZone0")->isVisible());
         QTRY_COMPARE(item(workspace, "pictureName2")->property("text").toString(), QString("P3.png"));
+        QVERIFY(waitForFrame(window));
         QTRY_VERIFY(item(workspace, "pictureCard2")->mapToScene(QPointF(0, 0)).y()
                     > item(workspace, "blackZone0")->mapToScene(QPointF(0, item(workspace, "blackZone0")->height())).y());
         auto *emptyZone0 = item(workspace, "storyboardZone0");
@@ -1087,6 +1100,13 @@ private slots:
         QTRY_VERIFY(item(workspace, "fixedEndTime"));
         auto *fixedEndTime = item(workspace, "fixedEndTime");
         QCOMPARE(fixedEndTime->property("text").toString(), QString("00:00.6"));
+        const QFont fieldFont = fixedEndTime->property("font").value<QFont>();
+        QFont widerFont = fieldFont;
+        widerFont.setLetterSpacing(QFont::AbsoluteSpacing, 4);
+        QVERIFY(fixedEndTime->setProperty("font", widerFont));
+        QTRY_VERIFY(fixedEndTime->property("contentWidth").toReal() <= fixedEndTime->width()
+            - fixedEndTime->property("leftPadding").toReal() - fixedEndTime->property("rightPadding").toReal());
+        QVERIFY(fixedEndTime->setProperty("font", fieldFont));
 
         // Focusing and committing without editing preserves exact sub-tenth microseconds.
         click("fixedEndTime");
@@ -1465,16 +1485,14 @@ private slots:
         auto *fixed3 = item(workspace, "pictureFixed3");
         QVERIFY(fixed0 && fixed1 && fixed2 && fixed3);
 
-        // Flexible Picture hides "Fixed"; Fixed Start, Fixed End, and conflicted Fixed Time all show it.
         QVERIFY(!fixed0->isVisible());
         QVERIFY(fixed1->isVisible());
         QVERIFY(fixed2->isVisible());
         QVERIFY(fixed3->isVisible());
-        QCOMPARE(fixed1->property("text").toString(), QString("Fixed"));
-        QCOMPARE(fixed2->property("text").toString(), QString("Fixed"));
-        QCOMPARE(fixed3->property("text").toString(), QString("Fixed"));
+        QCOMPARE(fixed1->property("text").toString(), QString("◆"));
+        QCOMPARE(fixed2->property("text").toString(), QString("◆"));
+        QCOMPARE(fixed3->property("text").toString(), QString("◆"));
 
-        // Dark theme green is used on both normal and conflicted fixed Pictures.
         QVERIFY(!theme.light());
         const QColor darkGreen("#4ade80");
         QCOMPARE(fixed1->property("color").value<QColor>(), darkGreen);
@@ -1482,19 +1500,13 @@ private slots:
         QVERIFY(card3 && card3->property("hasTimingConflict").toBool());
         QCOMPARE(fixed3->property("color").value<QColor>(), darkGreen);
 
-        // Positioned in the bottom-right row next to the reuse (+) and remove (x) buttons.
-        auto *remove1 = item(workspace, "removePicture1");
-        auto *card1 = item(workspace, "pictureCard1");
-        QVERIFY(remove1 && card1);
-        QTRY_VERIFY(fixed1->width() > 0 && remove1->width() > 0);
-        const QPointF removeTopRight = remove1->mapToItem(card1, QPointF(remove1->width(), 0));
-        const QPointF fixedTopLeft = fixed1->mapToItem(card1, QPointF(0, 0));
-        const qreal removeCenterY = remove1->mapToItem(card1, QPointF(0, remove1->height() / 2.0)).y();
-        const qreal fixedCenterY = fixed1->mapToItem(card1, QPointF(0, fixed1->height() / 2.0)).y();
-        QVERIFY(fixedTopLeft.x() >= removeTopRight.x() - 1.0);
-        QVERIFY(qAbs(fixedCenterY - removeCenterY) <= 2.0);
+        auto *thumbnail = item(workspace, "pictureThumbnail1");
+        QVERIFY(thumbnail);
+        QTRY_VERIFY(fixed1->width() > 0);
+        const QPointF badge = fixed1->mapToItem(thumbnail, QPointF(0, 0));
+        QVERIFY(badge.x() >= thumbnail->width() / 2);
+        QVERIFY(badge.y() >= 0 && badge.y() + fixed1->height() <= thumbnail->height() / 2);
 
-        // Live drag preview: dragging flexible Picture 0 onto Song Seam 0 shows "Fixed" before release.
         auto *handle0 = item(workspace, "pictureDragHandle0");
         auto *seamDrop0 = item(workspace, "songSeamDrop0");
         QVERIFY(handle0 && seamDrop0);
@@ -1576,9 +1588,8 @@ private slots:
         auto *workspace = item(window->contentItem(), "workspace");
         QVERIFY(workspace && workspace->isVisible());
 
-        // Initial labels: Zone 1 (0..4s), Empty Zone (4..8s), Zone 2 (8..12s).
         QTRY_COMPARE(item(workspace, "zoneName0")->property("text").toString(), QString("Zone 1"));
-        QCOMPARE(item(workspace, "zoneTime0")->property("text").toString(), QString(" · 00:00 – 00:04"));
+        QCOMPARE(item(workspace, "zoneTime0")->property("text").toString(), QString("00:00 – 00:04"));
         QCOMPARE(item(workspace, "zoneName1")->property("text").toString(), QString("Empty Zone"));
         QCOMPARE(item(workspace, "zoneName2")->property("text").toString(), QString("Zone 2"));
 
@@ -1593,7 +1604,7 @@ private slots:
         QTest::keyClick(window, Qt::Key_Return);
 
         QTRY_COMPARE(item(workspace, "zoneName0")->property("text").toString(), QString("Intro"));
-        QCOMPARE(item(workspace, "zoneTime0")->property("text").toString(), QString(" · 00:00 – 00:04"));
+        QCOMPARE(item(workspace, "zoneTime0")->property("text").toString(), QString("00:00 – 00:04"));
         QCOMPARE(item(workspace, "zoneName2")->property("text").toString(), QString("Zone 1"));
 
         // Click Empty Zone, type "Gap", click away on a card to commit on focus loss.

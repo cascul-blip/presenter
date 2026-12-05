@@ -21,10 +21,19 @@ Item {
     readonly property bool hasTimingConflicts: timing !== null && timing.conflicts.length > 0
 
     readonly property real minimumAutomaticBodyHeight: picture ? Math.min(110, implicitHeight) : implicitHeight
+    readonly property bool canMovePicture: picture !== null && backend.draggedPictureId === ""
 
     objectName: "inspector"
     implicitHeight: picture ? detailsContent.implicitHeight
         : selectedPictureIds.length > 1 ? multiSelection.implicitHeight : selectionHint.implicitHeight
+
+    function movePicture(offset: int): void {
+        const slot = picture.slot + (offset < 0 ? -1 : 2)
+        if (backend.beginPictureDrag(picture.id)) {
+            backend.previewPictureDrag(slot)
+            backend.commitPictureDrag()
+        }
+    }
 
     ColumnLayout {
         anchors.fill: parent
@@ -68,7 +77,7 @@ Item {
             Layout.fillHeight: true
             visible: inspector.picture !== null
             clip: true
-            contentWidth: Math.max(0, availableWidth - 12)
+            contentWidth: Math.max(0, availableWidth - 8)
             contentHeight: detailsContent.implicitHeight
             ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
 
@@ -76,26 +85,57 @@ Item {
                 id: detailsContent
                 width: details.contentWidth
                 height: implicitHeight
-                spacing: 4
+                spacing: 5
 
-                Image {
-                    objectName: "inspectedPictureImage"
+                Rectangle {
                     Layout.fillWidth: true
-                    Layout.preferredHeight: Math.min(124, detailsContent.width * 9 / 16)
-                    source: inspector.picture ? inspector.picture.source : ""
-                    sourceSize.width: 640
-                    sourceSize.height: 360
-                    asynchronous: true
-                    autoTransform: true
-                    fillMode: Image.PreserveAspectFit
-                }
-                Label {
-                    objectName: "inspectedPictureName"
-                    Layout.fillWidth: true
-                    text: inspector.picture ? inspector.picture.name : ""
-                    textFormat: Text.PlainText
-                    font.weight: Font.DemiBold
-                    elide: Text.ElideRight
+                    implicitHeight: Math.max(56, pictureSummary.implicitHeight + 16)
+                    color: Qt.tint(theme.background, Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.09))
+                    radius: Math.max(6, theme.radius)
+
+                    RowLayout {
+                        id: pictureSummary
+                        anchors.fill: parent
+                        anchors.margins: 8
+                        spacing: 10
+
+                        Image {
+                            objectName: "inspectedPictureImage"
+                            Layout.preferredWidth: 60
+                            Layout.preferredHeight: 34
+                            source: inspector.picture ? inspector.picture.source : ""
+                            sourceSize.width: Math.ceil(120 * Screen.devicePixelRatio)
+                            sourceSize.height: Math.ceil(68 * Screen.devicePixelRatio)
+                            asynchronous: true
+                            autoTransform: true
+                            fillMode: Image.PreserveAspectCrop
+                            clip: true
+                        }
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 2
+
+                            Label {
+                                objectName: "inspectedPictureName"
+                                Layout.fillWidth: true
+                                text: inspector.picture ? inspector.picture.name : ""
+                                textFormat: Text.PlainText
+                                font.weight: Font.DemiBold
+                                elide: Text.ElideRight
+                            }
+                            Label {
+                                Layout.fillWidth: true
+                                visible: inspector.timing !== null && inspector.timing.timed
+                                text: inspector.timing && inspector.timing.timed
+                                    ? qsTr("%1 – %2").arg(inspector.formatTime(inspector.timing.startUs))
+                                    .arg(inspector.formatTime(inspector.timing.endUs)) : ""
+                                color: inspector.secondaryText
+                                font.family: "monospace"
+                                font.pixelSize: 11
+                                elide: Text.ElideRight
+                            }
+                        }
+                    }
                 }
                 Repeater {
                     model: inspector.timing ? inspector.timing.conflicts : []
@@ -131,6 +171,37 @@ Item {
                     timing: inspector.timing
                     canEditTiming: inspector.canEditTiming
                     formatTime: inspector.formatTime
+                }
+                Rectangle {
+                    Layout.fillWidth: true
+                    implicitHeight: 1
+                    color: theme.colors.selection
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 2
+
+                    Button {
+                        objectName: "movePictureEarlier"
+                        flat: true
+                        text: "↑ " + qsTr("Move earlier")
+                        leftPadding: 5
+                        rightPadding: 5
+                        font.pixelSize: 12
+                        enabled: inspector.canMovePicture && inspector.picture.slot > 0
+                        onClicked: inspector.movePicture(-1)
+                    }
+                    Button {
+                        objectName: "movePictureLater"
+                        flat: true
+                        text: "↓ " + qsTr("Move later")
+                        leftPadding: 5
+                        rightPadding: 5
+                        font.pixelSize: 12
+                        enabled: inspector.canMovePicture && inspector.picture.slot + 1 < backend.pictures.length
+                        onClicked: inspector.movePicture(1)
+                    }
+                    Item { Layout.fillWidth: true }
                 }
             }
         }

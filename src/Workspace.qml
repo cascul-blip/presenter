@@ -13,6 +13,10 @@ Item {
     property string selectionAnchorId: ""
     readonly property color conflictColor: theme.light ? "#b42318" : "#ff7373"
     readonly property color fixedColor: theme.light ? "#15803d" : "#4ade80"
+    readonly property color outlineColor: Qt.tint(panelColor,
+        Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.14))
+    readonly property bool compact: height < 650
+    readonly property bool hasTimingConflict: backend.pictures.some(picture => picture.conflicts.length > 0)
     readonly property bool editingText: {
         const focused = page.Window.activeFocusItem
         return focused !== null && focused.cursorPosition !== undefined && !focused.readOnly
@@ -59,8 +63,13 @@ Item {
             selectRange(pictureId)
         else if (modifiers & Qt.ControlModifier)
             toggleSelection(pictureId)
-        else
+        else {
             selectSingle(pictureId)
+            const picture = backend.pictures.find(card => card.id === pictureId)
+            if (picture && picture.timed && picture.startUs < picture.endUs
+                && picture.conflicts.length === 0 && !backend.previewPlaying)
+                backend.seekPreview(picture.startUs)
+        }
     }
 
     function selectAllPictures() {
@@ -143,56 +152,113 @@ Item {
 
     ColumnLayout {
         anchors.fill: parent
-        anchors.margins: 24
-        spacing: 18
+        spacing: 0
 
-        RowLayout {
-            spacing: 16
-            Button {
-                text: qsTr("Close Project")
-                Material.roundedScale: theme.radius
-                onClicked: backend.closeProject()
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.preferredHeight: page.compact ? 52 : 64
+            color: page.panelColor
+
+            Rectangle {
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                height: 1
+                color: page.outlineColor
             }
-            Label {
-                Layout.fillWidth: true
-                text: backend.projectName
-                elide: Text.ElideRight
-                font.pixelSize: 24
-                font.weight: Font.DemiBold
+
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: page.compact ? 12 : 20
+                anchors.rightMargin: anchors.leftMargin
+                spacing: 8
+
+                WorkspaceButton {
+                    objectName: "closeProjectButton"
+                    text: qsTr("Close Project")
+                    glyph: mirrored ? "→" : "←"
+                    onClicked: backend.closeProject()
+                }
+                Image {
+                    Layout.preferredWidth: 27
+                    Layout.preferredHeight: 27
+                    source: "qrc:/presenter.svg"
+                    sourceSize.width: 54
+                    sourceSize.height: 54
+                }
+                Label {
+                    text: "Presenter"
+                    font.pixelSize: 15
+                    font.weight: Font.Bold
+                }
+                Rectangle {
+                    Layout.leftMargin: 4
+                    Layout.rightMargin: 4
+                    Layout.preferredWidth: 1
+                    Layout.preferredHeight: 20
+                    color: page.outlineColor
+                }
+                Label {
+                    Layout.fillWidth: true
+                    text: backend.projectName
+                    textFormat: Text.PlainText
+                    elide: Text.ElideRight
+                    font.pixelSize: 15
+                    font.weight: Font.DemiBold
+                }
+                WorkspaceButton {
+                    objectName: "undoButton"
+                    text: qsTr("Undo")
+                    glyph: mirrored ? "↷" : "↶"
+                    enabled: backend.canUndo
+                    onClicked: backend.undo()
+                }
+                WorkspaceButton {
+                    objectName: "redoButton"
+                    text: qsTr("Redo")
+                    glyph: mirrored ? "↶" : "↷"
+                    enabled: backend.canRedo
+                    onClicked: backend.redo()
+                }
+                WorkspaceButton {
+                    objectName: "rightPaneToggle"
+                    text: page.rightPaneVisible ? qsTr("Hide Right Pane") : qsTr("Show Right Pane")
+                    glyph: "◫"
+                    onClicked: page.rightPaneVisible = !page.rightPaneVisible
+                }
+                WorkspaceButton {
+                    objectName: "exportButton"
+                    text: qsTr("Export MP4")
+                    primary: true
+                    enabled: backend.exportReady && !backend.choosingExportDestination && !backend.exportInProgress
+                    onClicked: backend.startExport()
+                }
             }
-            Button {
-                objectName: "undoButton"
-                text: qsTr("Undo")
-                enabled: backend.canUndo
-                Material.roundedScale: theme.radius
-                onClicked: backend.undo()
-            }
-            Button {
-                objectName: "redoButton"
-                text: qsTr("Redo")
-                enabled: backend.canRedo
-                Material.roundedScale: theme.radius
-                onClicked: backend.redo()
-            }
-            Button {
-                objectName: "exportButton"
-                text: qsTr("Export")
-                enabled: backend.exportReady && !backend.choosingExportDestination && !backend.exportInProgress
-                Material.roundedScale: theme.radius
-                onClicked: backend.startExport()
-            }
-            Button {
-                objectName: "rightPaneToggle"
-                text: page.rightPaneVisible ? qsTr("Hide Right Pane") : qsTr("Show Right Pane")
-                Material.roundedScale: theme.radius
-                onClicked: page.rightPaneVisible = !page.rightPaneVisible
+        }
+
+        Label {
+            Layout.fillWidth: true
+            visible: page.hasTimingConflict
+            text: qsTr("Resolve the Timing Conflict to export.")
+            color: page.conflictColor
+            leftPadding: 20
+            rightPadding: 20
+            topPadding: 7
+            bottomPadding: 7
+            wrapMode: Text.Wrap
+            font.pixelSize: 12
+            font.weight: Font.DemiBold
+            background: Rectangle {
+                color: Qt.tint(page.panelColor,
+                    Qt.rgba(page.conflictColor.r, page.conflictColor.g, page.conflictColor.b, 0.14))
             }
         }
 
         RowLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            spacing: 16
+            Layout.margins: page.compact ? 10 : 16
+            spacing: page.compact ? 8 : 14
 
             Storyboard {
                 objectName: "storyboard"
@@ -211,7 +277,7 @@ Item {
 
             RightPane {
                 objectName: "rightPane"
-                Layout.preferredWidth: 360
+                Layout.preferredWidth: Math.max(248, Math.min(390, Math.round(page.width * 0.28)))
                 Layout.fillHeight: true
                 visible: page.rightPaneVisible
                 panelColor: page.panelColor
