@@ -138,12 +138,16 @@ inline void typeText(QQuickWindow *window, const QString &text) {
     }
 }
 
-inline void clickItem(QQuickWindow *window, QQuickItem *root, const QString &name,
-                      Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
+inline bool waitForFrame(QQuickWindow *window) {
     // A delegate exists before Qt Quick positions its children.
     QSignalSpy frames(window, &QQuickWindow::frameSwapped);
     window->update();
-    QTRY_VERIFY(!frames.isEmpty());
+    return !frames.isEmpty() || frames.wait();
+}
+
+inline void clickItem(QQuickWindow *window, QQuickItem *root, const QString &name,
+                      Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
+    QVERIFY(waitForFrame(window));
     auto *target = item(root, name);
     QVERIFY(target && target->isVisible());
     for (auto *ancestor = target->parentItem(); ancestor; ancestor = ancestor->parentItem()) {

@@ -9,7 +9,7 @@ ColumnLayout {
     required property color secondaryText
     required property var formatTime
     required property real maximumAutomaticHeight
-    readonly property int songRowHeight: 44
+    readonly property int songRowHeight: 38
     readonly property int automaticRows: Math.max(1,
         Math.floor((maximumAutomaticHeight - importRow.implicitHeight - spacing) / songRowHeight))
     readonly property real minimumBodyHeight: importRow.implicitHeight
@@ -21,7 +21,10 @@ ColumnLayout {
         Layout.fillWidth: true
         Button {
             objectName: "importSongsButton"
+            Layout.preferredHeight: 34
             text: qsTr("Import Songs")
+            flat: true
+            font.pixelSize: 12
             Material.roundedScale: theme.radius
             onClicked: backend.importSongs()
         }
@@ -54,31 +57,69 @@ ColumnLayout {
         model: backend.soundtrack
         ScrollBar.vertical: ScrollBar {}
         delegate: RowLayout {
+            id: songRow
             required property int index
             required property var modelData
             width: ListView.view.width - 8
             height: soundtrack.songRowHeight
             spacing: 2
 
-            ColumnLayout {
+            ItemDelegate {
+                id: seekSong
                 Layout.fillWidth: true
-                spacing: 2
-                Label {
-                    objectName: "songTitle" + index
-                    Layout.fillWidth: true
-                    text: modelData.name
-                    elide: Text.ElideRight
-                    textFormat: Text.PlainText
+                Layout.fillHeight: true
+                Layout.minimumWidth: 0
+                padding: 3
+                Accessible.name: songRow.modelData.name
+                onClicked: backend.seekPreview(songRow.index === 0 ? 0 : backend.songSeams[songRow.index - 1])
+
+                background: Rectangle {
+                    color: seekSong.hovered || seekSong.down ? theme.colors.selection : "transparent"
+                    radius: 6
+                    border.width: seekSong.visualFocus ? 1 : 0
+                    border.color: theme.accent
                 }
-                Label {
-                    text: soundtrack.formatTime(modelData.durationUs)
-                    color: soundtrack.secondaryText
+
+                contentItem: RowLayout {
+                    spacing: 7
+
+                    Rectangle {
+                        Layout.preferredWidth: 25
+                        Layout.preferredHeight: 24
+                        radius: 5
+                        color: Qt.tint(theme.background,
+                            Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, theme.light ? 0.16 : 0.22))
+
+                        Label {
+                            anchors.centerIn: parent
+                            text: "♫"
+                            color: theme.light ? theme.foreground : theme.accent
+                        }
+                    }
+                    Label {
+                        objectName: "songTitle" + songRow.index
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        text: songRow.modelData.name
+                        elide: Text.ElideRight
+                        textFormat: Text.PlainText
+                        font.pixelSize: 12
+                        font.weight: Font.DemiBold
+                    }
+                    Label {
+                        text: soundtrack.formatTime(songRow.modelData.durationUs)
+                        color: soundtrack.secondaryText
+                        font.family: "monospace"
+                        font.pixelSize: 11
+                    }
                 }
             }
             ToolButton {
                 id: moveUp
                 objectName: "moveSongUp" + index
-                Layout.preferredWidth: 34
+                Layout.preferredWidth: 25
+                Layout.preferredHeight: 30
+                padding: 0
                 enabled: index > 0
                 text: "↑"
                 Accessible.name: qsTr("Move song up")
@@ -89,7 +130,9 @@ ColumnLayout {
             ToolButton {
                 id: moveDown
                 objectName: "moveSongDown" + index
-                Layout.preferredWidth: 34
+                Layout.preferredWidth: 25
+                Layout.preferredHeight: 30
+                padding: 0
                 enabled: index + 1 < songList.count
                 text: "↓"
                 Accessible.name: qsTr("Move song down")
@@ -100,7 +143,9 @@ ColumnLayout {
             ToolButton {
                 id: remove
                 objectName: "removeSong" + index
-                Layout.preferredWidth: 34
+                Layout.preferredWidth: 25
+                Layout.preferredHeight: 30
+                padding: 0
                 text: "×"
                 Accessible.name: qsTr("Remove song")
                 ToolTip.text: remove.Accessible.name

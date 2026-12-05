@@ -32,19 +32,50 @@ RowLayout {
         return negative ? -microseconds : microseconds
     }
 
-    spacing: 4
+    spacing: 5
 
     CheckBox {
+        id: fixedCheck
         objectName: control.start ? "fixedStartCheck" : "fixedEndCheck"
+        Layout.fillWidth: true
+        Layout.minimumWidth: 65
+        Layout.preferredHeight: 31
         text: control.title
+        padding: 0
+        verticalPadding: 0
+        spacing: 5
+        font.pixelSize: 12
+        font.weight: Font.DemiBold
         checked: control.fixed
         enabled: control.canEditTiming && control.timing !== null && (control.fixed || control.timing.timed)
         nextCheckState: function() {
             backend.toggleFixedTime(control.pictureId, control.start, !control.fixed)
             return control.fixed ? Qt.Checked : Qt.Unchecked
         }
+
+        indicator: Rectangle {
+            x: fixedCheck.mirrored ? fixedCheck.width - width : 0
+            anchors.verticalCenter: parent.verticalCenter
+            implicitWidth: 14
+            implicitHeight: 14
+            radius: 3
+            color: fixedCheck.checked ? theme.accent : theme.colors.selection
+            opacity: fixedCheck.enabled ? 1 : 0.55
+            border.width: 1
+            border.color: fixedCheck.visualFocus ? theme.foreground : theme.colors.selection
+
+            Label {
+                anchors.centerIn: parent
+                visible: fixedCheck.checked
+                text: "✓"
+                color: theme.accentForeground
+                font.pixelSize: 11
+                font.weight: Font.Bold
+            }
+        }
     }
     TextField {
+        id: timeField
         property bool editingDraft: false
 
         function resetDraft() {
@@ -53,14 +84,29 @@ RowLayout {
         }
 
         objectName: control.start ? "fixedStartTime" : "fixedEndTime"
-        Layout.fillWidth: true
-        Layout.minimumWidth: 68
+        Layout.minimumWidth: 64
+        Layout.preferredWidth: 67
+        Layout.preferredHeight: 28
+        leftPadding: 4
+        rightPadding: 4
+        topPadding: 4
+        bottomPadding: 4
+        horizontalAlignment: TextInput.AlignHCenter
+        font.family: "monospace"
+        font.pixelSize: 12
         text: control.displayTime
         enabled: control.canEditTiming && control.fixed
         Accessible.name: qsTr("%1 (mm:ss.t)").arg(control.title)
         ToolTip.text: Accessible.name
         ToolTip.visible: hovered
         selectByMouse: true
+        background: Rectangle {
+            color: Qt.tint(theme.background, Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.09))
+            radius: Math.max(5, theme.radius)
+            border.width: 1
+            border.color: timeField.activeFocus ? theme.accent : theme.colors.selection
+            opacity: timeField.enabled ? 1 : 0.55
+        }
         validator: RegularExpressionValidator { regularExpression: control.timePattern }
         onTextEdited: editingDraft = true
         Keys.onPressed: event => {
@@ -91,9 +137,13 @@ RowLayout {
     Button {
         id: snap
         objectName: control.start ? "snapFixedStart" : "snapFixedEnd"
+        Layout.preferredWidth: implicitContentWidth + leftPadding + rightPadding
+        Layout.preferredHeight: 31
         text: qsTr("Snap")
-        leftPadding: 10
-        rightPadding: 10
+        flat: true
+        leftPadding: 4
+        rightPadding: 4
+        font.pixelSize: 12
         Accessible.name: control.start ? qsTr("Snap Fixed Start to Song Seam") : qsTr("Snap Fixed End to Song Seam")
         enabled: control.canEditTiming && control.pictureId !== "" && backend.songSeams.length > 0
         Material.roundedScale: theme.radius

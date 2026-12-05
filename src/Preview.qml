@@ -1,13 +1,16 @@
 import QtQuick
 import QtQuick.Controls
-import QtQuick.Controls.Material
 import QtQuick.Layouts
 
 Item {
     id: preview
+
+    required property color secondaryText
+    required property var formatTime
+
     readonly property real aspectRatio: 16 / 9
     readonly property real preferredMonitorHeight: width / aspectRatio
-    readonly property int spacing: 6
+    readonly property int spacing: 7
     readonly property real controlsAndSpacingHeight: controls.implicitHeight + spacing
     readonly property real minimumAutomaticBodyHeight: controlsAndSpacingHeight + Math.min(72, preferredMonitorHeight)
     readonly property real minimumBodyHeight: controlsAndSpacingHeight + 40
@@ -21,7 +24,7 @@ Item {
         width: Math.min(parent.width, Math.max(0, controls.y - preview.spacing) * preview.aspectRatio)
         height: width / preview.aspectRatio
         color: "black"
-        radius: theme.radius
+        radius: Math.max(6, theme.radius)
 
         Image {
             objectName: "previewPicture"
@@ -41,18 +44,33 @@ Item {
         anchors.bottom: parent.bottom
         spacing: preview.spacing
 
-        Button {
+        ToolButton {
+            id: playButton
             objectName: "previewPlayButton"
+            Layout.preferredWidth: 30
+            Layout.preferredHeight: 32
+            padding: 0
             enabled: preview.hasSoundtrack
-            text: backend.previewPlaying ? qsTr("Pause") : qsTr("Play")
-            Material.roundedScale: theme.radius
+            text: backend.previewPlaying ? "Ⅱ" : "▶"
+            Accessible.name: backend.previewPlaying ? qsTr("Pause") : qsTr("Play")
+            ToolTip.text: playButton.Accessible.name
+            ToolTip.visible: hovered
             onClicked: backend.togglePreviewPlayback()
+        }
+
+        Label {
+            text: preview.formatTime(backend.previewPositionUs, true)
+            font.family: "monospace"
+            font.pixelSize: 11
         }
 
         Slider {
             id: scrubber
             objectName: "previewScrubber"
             Layout.fillWidth: true
+            Layout.minimumWidth: 24
+            Layout.preferredHeight: 32
+            padding: 0
             enabled: preview.hasSoundtrack
             Accessible.name: qsTr("Soundtrack scrubber")
             to: backend.soundtrackDurationUs
@@ -63,7 +81,7 @@ Item {
             background: Rectangle {
                 x: scrubber.leftPadding + scrubber.handle.width / 2
                 y: scrubber.topPadding + (scrubber.availableHeight - height) / 2
-                width: scrubber.availableWidth - scrubber.handle.width
+                width: Math.max(0, scrubber.availableWidth - scrubber.handle.width)
                 height: 4
                 radius: 2
                 color: theme.colors.selection
@@ -91,6 +109,24 @@ Item {
                     }
                 }
             }
+
+            handle: Rectangle {
+                x: scrubber.leftPadding + scrubber.visualPosition * Math.max(0, scrubber.availableWidth - width)
+                y: scrubber.topPadding + (scrubber.availableHeight - height) / 2
+                width: 11
+                height: 11
+                radius: width / 2
+                color: scrubber.enabled ? theme.accent : theme.colors.selection
+                border.width: scrubber.visualFocus ? 1 : 0
+                border.color: theme.foreground
+            }
+        }
+
+        Label {
+            text: preview.formatTime(backend.soundtrackDurationUs, true)
+            color: preview.secondaryText
+            font.family: "monospace"
+            font.pixelSize: 11
         }
     }
 }
