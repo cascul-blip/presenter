@@ -85,7 +85,8 @@ RowLayout {
 
         objectName: control.start ? "fixedStartTime" : "fixedEndTime"
         Layout.minimumWidth: 64
-        Layout.preferredWidth: 67
+        Layout.preferredWidth: Math.max(67, Math.ceil(Math.max(timeMetrics.advanceWidth,
+            timeMetrics.boundingRect.width)) + leftPadding + rightPadding)
         Layout.preferredHeight: 28
         leftPadding: 4
         rightPadding: 4
@@ -100,6 +101,13 @@ RowLayout {
         ToolTip.text: Accessible.name
         ToolTip.visible: hovered
         selectByMouse: true
+
+        TextMetrics {
+            id: timeMetrics
+            font: timeField.font
+            text: control.displayTime || "00:00.0"
+        }
+
         background: Rectangle {
             color: Qt.tint(theme.background, Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.09))
             radius: Math.max(5, theme.radius)

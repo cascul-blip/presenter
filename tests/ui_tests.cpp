@@ -1,6 +1,7 @@
 #include <QDir>
 #include <QDragEnterEvent>
 #include <QDropEvent>
+#include <QFont>
 #include <QImage>
 #include <QMimeData>
 #include <QPointer>
@@ -1099,8 +1100,13 @@ private slots:
         QTRY_VERIFY(item(workspace, "fixedEndTime"));
         auto *fixedEndTime = item(workspace, "fixedEndTime");
         QCOMPARE(fixedEndTime->property("text").toString(), QString("00:00.6"));
+        const QFont fieldFont = fixedEndTime->property("font").value<QFont>();
+        QFont widerFont = fieldFont;
+        widerFont.setLetterSpacing(QFont::AbsoluteSpacing, 4);
+        QVERIFY(fixedEndTime->setProperty("font", widerFont));
         QTRY_VERIFY(fixedEndTime->property("contentWidth").toReal() <= fixedEndTime->width()
             - fixedEndTime->property("leftPadding").toReal() - fixedEndTime->property("rightPadding").toReal());
+        QVERIFY(fixedEndTime->setProperty("font", fieldFont));
 
         // Focusing and committing without editing preserves exact sub-tenth microseconds.
         click("fixedEndTime");
