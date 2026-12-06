@@ -103,27 +103,39 @@ Item {
         bulkRemoveDialog.open()
     }
 
+    function openPicturePopup(pictureId) {
+        const picture = backend.pictures.find(card => card.id === pictureId)
+        if (!picture || !picture.source)
+            return
+        picturePopup.pictureSource = picture.source
+        picturePopup.pictureName = picture.name
+        picturePopup.open()
+    }
+
     Connections {
         target: backend
-        function onProjectChanged() { page.clearSelection() }
+        function onProjectChanged() {
+            picturePopup.close()
+            page.clearSelection()
+        }
         function onTimelineChanged() { page.pruneSelection() }
     }
 
     Shortcut {
         sequence: "Ctrl+A"
-        enabled: page.shortcutsEnabled && !bulkRemoveDialog.opened && !page.editingText
+        enabled: page.shortcutsEnabled && !bulkRemoveDialog.opened && !picturePopup.opened && !page.editingText
             && backend.draggedPictureIds.length === 0 && backend.pictures.length > 0
         onActivated: page.selectAllPictures()
     }
     Shortcut {
         sequence: "Escape"
-        enabled: page.shortcutsEnabled && !bulkRemoveDialog.opened
+        enabled: page.shortcutsEnabled && !bulkRemoveDialog.opened && !picturePopup.opened
             && backend.draggedPictureIds.length === 0 && page.selectedPictureIds.length > 0
         onActivated: page.clearSelection()
     }
     Shortcut {
         sequences: ["Delete", "Backspace"]
-        enabled: page.shortcutsEnabled && !bulkRemoveDialog.opened && !page.editingText
+        enabled: page.shortcutsEnabled && !bulkRemoveDialog.opened && !picturePopup.opened && !page.editingText
             && backend.draggedPictureIds.length === 0 && page.selectedPictureIds.length > 0
         onActivated: page.requestRemoveSelected()
     }
@@ -228,7 +240,7 @@ Item {
                 }
                 WorkspaceButton {
                     objectName: "exportButton"
-                    text: qsTr("Export MP4")
+                    text: qsTr("Export Video")
                     primary: true
                     enabled: backend.exportReady && !backend.choosingExportDestination && !backend.exportInProgress
                     onClicked: backend.startExport()
@@ -271,6 +283,7 @@ Item {
                 fixedColor: page.fixedColor
                 selectedPictureIds: page.selectedPictureIds
                 onPictureClicked: (pictureId, modifiers) => { page.handlePictureClicked(pictureId, modifiers) }
+                onPictureDoubleClicked: pictureId => { page.openPicturePopup(pictureId) }
                 onSelectionReplaced: pictureId => { page.selectSingle(pictureId) }
                 onBackgroundClicked: { page.clearSelection() }
             }
@@ -333,6 +346,39 @@ Item {
             const ids = page.selectedPictureIds.slice()
             page.clearSelection()
             backend.removePictures(ids)
+        }
+    }
+
+    Popup {
+        id: picturePopup
+        objectName: "picturePopup"
+        property url pictureSource: ""
+        property string pictureName: ""
+        anchors.centerIn: Overlay.overlay
+        width: Math.round((Overlay.overlay ? Overlay.overlay.width : page.width) * 2 / 3)
+        height: Math.round((Overlay.overlay ? Overlay.overlay.height : page.height) * 2 / 3)
+        modal: true
+        focus: true
+        padding: 12
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        Material.roundedScale: theme.radius
+        Overlay.modal: Rectangle {
+            color: Qt.rgba(0, 0, 0, 0.55)
+        }
+        background: Rectangle {
+            color: theme.background
+            border.color: page.outlineColor
+            border.width: 1
+            radius: theme.radius
+        }
+        contentItem: Image {
+            objectName: "picturePopupImage"
+            source: picturePopup.pictureSource
+            asynchronous: true
+            autoTransform: true
+            fillMode: Image.PreserveAspectFit
+            Accessible.role: Accessible.Graphic
+            Accessible.name: picturePopup.pictureName
         }
     }
 }

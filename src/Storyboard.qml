@@ -11,6 +11,7 @@ Rectangle {
     required property var formatTime
     required property var selectedPictureIds
     signal pictureClicked(string pictureId, int modifiers)
+    signal pictureDoubleClicked(string pictureId)
     signal selectionReplaced(string pictureId)
     signal backgroundClicked()
 
@@ -507,6 +508,7 @@ Rectangle {
                                                        && backend.pictureInsertionSlot >= 0
                                             ? board.insertionSide : 0
                                         onPictureClicked: (pictureId, modifiers) => board.pictureClicked(pictureId, modifiers)
+                                        onPictureDoubleClicked: pictureId => board.pictureDoubleClicked(pictureId)
                                         onDragMoved: (position, origin) => board.previewDrop(position, origin, card)
                                         onDragReleased: (position, origin) => {
                                             if (board.previewDrop(position, origin, card))

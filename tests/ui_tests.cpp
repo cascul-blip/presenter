@@ -1644,6 +1644,68 @@ private slots:
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);
     }
+
+
+    void doubleClickingAPictureOpensAPopupClosedByEscapeOrOutsideClick() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Translator translator(dir.filePath("language"));
+        Theme theme(dir.path());
+        QSettings settings(dir.filePath("settings.ini"), QSettings::IniFormat);
+        FakeFilePicker picker;
+        picker.folder = dir.filePath("Slides");
+        QVERIFY(QDir().mkdir(picker.folder));
+        FakeMediaProcessRunner runner;
+        Backend backend(picker, settings, runner);
+        backend.newProject();
+
+        QImage image(32, 18, QImage::Format_RGB32);
+        image.fill(Qt::green);
+        const QString picture = dir.filePath("Slide.png");
+        QVERIFY(image.save(picture));
+        backend.importPictureUrls({QUrl::fromLocalFile(picture)});
+
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+
+        auto *workspace = item(window->contentItem(), "workspace");
+        QVERIFY(workspace);
+        auto *popup = workspace->findChild<QObject *>("picturePopup");
+        QVERIFY(popup);
+        QVERIFY(!popup->property("opened").toBool());
+
+        auto *handle = item(workspace, "pictureDragHandle0");
+        QVERIFY(handle);
+        const QPoint center = handle->mapToScene({handle->width() / 2, handle->height() / 2}).toPoint();
+
+        QTest::mouseDClick(window, Qt::LeftButton, Qt::NoModifier, center);
+        QTRY_VERIFY(popup->property("opened").toBool());
+        QCOMPARE(qRound(popup->property("width").toDouble()), qRound(window->width() * 2.0 / 3.0));
+        QCOMPARE(qRound(popup->property("height").toDouble()), qRound(window->height() * 2.0 / 3.0));
+
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!popup->property("visible").toBool());
+        QCOMPARE(workspace->property("selectedPictureIds").toStringList().size(), 1);
+
+        QTest::mouseDClick(window, Qt::LeftButton, Qt::NoModifier, center);
+        QTRY_VERIFY(popup->property("opened").toBool());
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, QPoint(8, 8));
+        QTRY_VERIFY(!popup->property("visible").toBool());
+
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+    }
 };
 
 QTEST_MAIN(UiTests)
