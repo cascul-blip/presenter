@@ -21,15 +21,13 @@ ScrollView {
     contentWidth: availableWidth
     contentHeight: sections.height
     ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
-    ScrollBar.vertical: ScrollBar {
-        id: paneScrollBar
-        policy: pane.contentHeight > pane.availableHeight ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
-    }
+    ScrollBar.vertical.policy: pane.contentHeight > pane.availableHeight ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
 
     ColumnLayout {
         id: sections
-        width: Math.max(0, pane.availableWidth - paneScrollBar.implicitWidth)
-        x: pane.mirrored ? paneScrollBar.implicitWidth : 0
+        readonly property real scrollBarWidth: pane.ScrollBar.vertical ? pane.ScrollBar.vertical.implicitWidth : 0
+        width: Math.max(0, pane.availableWidth - scrollBarWidth)
+        x: pane.mirrored ? scrollBarWidth : 0
         height: implicitHeight
         spacing: pane.availableHeight < 520 ? 8 : 12
 

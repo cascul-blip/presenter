@@ -39,7 +39,7 @@ else()
   target_compile_options(presenter_core PUBLIC -Wall -Wextra)
 endif()
 
-add_executable(presenter src/main.cpp src/resources.qrc)
+add_executable(presenter WIN32 src/main.cpp src/resources.qrc)
 target_link_libraries(presenter PRIVATE presenter_core)
 
 include(CTest)
