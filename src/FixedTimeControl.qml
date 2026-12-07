@@ -142,19 +142,17 @@ RowLayout {
                 resetDraft()
         }
     }
-    Button {
+    WorkspaceButton {
         id: snap
         objectName: control.start ? "snapFixedStart" : "snapFixedEnd"
         Layout.preferredWidth: implicitContentWidth + leftPadding + rightPadding
         Layout.preferredHeight: 31
         text: qsTr("Snap")
-        flat: true
         leftPadding: 4
         rightPadding: 4
         font.pixelSize: 12
         Accessible.name: control.start ? qsTr("Snap Fixed Start to Song Seam") : qsTr("Snap Fixed End to Song Seam")
         enabled: control.canEditTiming && control.pictureId !== "" && backend.songSeams.length > 0
-        Material.roundedScale: theme.radius
         ToolTip.text: Accessible.name
         ToolTip.visible: hovered && !choices.visible
         onClicked: choices.open()

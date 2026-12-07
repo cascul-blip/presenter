@@ -38,18 +38,16 @@ RowLayout {
         }
     }
 
-    Button {
+    WorkspaceButton {
         objectName: "cancelExportButton"
         visible: backend.exportInProgress
         enabled: !backend.exportCancelling
         text: qsTr("Cancel")
-        Material.roundedScale: theme.radius
         onClicked: backend.cancelExport()
     }
-    Button {
+    WorkspaceButton {
         visible: !backend.exportInProgress
         text: qsTr("Dismiss")
-        Material.roundedScale: theme.radius
         onClicked: backend.dismissExportMessage()
     }
 }

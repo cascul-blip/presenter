@@ -44,17 +44,17 @@ Item {
         anchors.bottom: parent.bottom
         spacing: preview.spacing
 
-        ToolButton {
+        WorkspaceButton {
             id: playButton
             objectName: "previewPlayButton"
             Layout.preferredWidth: 30
             Layout.preferredHeight: 32
             padding: 0
+            leftPadding: 0
+            rightPadding: 0
             enabled: preview.hasSoundtrack
-            text: backend.previewPlaying ? "Ⅱ" : "▶"
-            Accessible.name: backend.previewPlaying ? qsTr("Pause") : qsTr("Play")
-            ToolTip.text: playButton.Accessible.name
-            ToolTip.visible: hovered
+            glyph: backend.previewPlaying ? "Ⅱ" : "▶"
+            text: backend.previewPlaying ? qsTr("Pause") : qsTr("Play")
             onClicked: backend.togglePreviewPlayback()
         }
 

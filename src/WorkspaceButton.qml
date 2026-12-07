@@ -8,7 +8,17 @@ Button {
     property string glyph: ""
     property color ink: primary ? theme.accentForeground : theme.foreground
     property color activeBackground: theme.colors.selection
+    readonly property color hoverBackground: primary
+        ? (theme.light ? Qt.darker(theme.accent, 1.08) : Qt.lighter(theme.accent, 1.12))
+        : Qt.tint(activeBackground, Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, theme.light ? 0.16 : 0.22))
+    readonly property color pressedBackground: primary
+        ? Qt.darker(theme.accent, 1.18)
+        : Qt.tint(activeBackground, Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, theme.light ? 0.26 : 0.34))
+    readonly property color hoverBorder: primary
+        ? Qt.rgba(theme.accentForeground.r, theme.accentForeground.g, theme.accentForeground.b, 0.45)
+        : Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, theme.light ? 0.55 : 0.65)
 
+    hoverEnabled: true
     padding: 7
     leftPadding: 9
     rightPadding: 9
@@ -35,10 +45,18 @@ Button {
     background: Rectangle {
         radius: 7
         color: control.primary
-            ? (control.enabled ? theme.accent
-                               : Qt.tint(theme.background, Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.32)))
-            : (control.down || control.checked || control.hovered ? control.activeBackground : "transparent")
-        border.width: control.visualFocus ? 2 : 0
-        border.color: control.primary ? theme.accentForeground : theme.accent
+            ? (!control.enabled
+                ? Qt.tint(theme.background, Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.32))
+                : control.down ? control.pressedBackground
+                : control.hovered ? control.hoverBackground
+                : theme.accent)
+            : (control.down ? control.pressedBackground
+                : control.hovered && control.enabled ? control.hoverBackground
+                : control.checked ? control.activeBackground
+                : "transparent")
+        border.width: control.visualFocus ? 2 : (control.enabled && (control.hovered || control.down) ? 1 : 0)
+        border.color: control.visualFocus
+            ? (control.primary ? theme.accentForeground : theme.accent)
+            : (control.down ? (control.primary ? theme.accentForeground : theme.accent) : control.hoverBorder)
     }
 }
