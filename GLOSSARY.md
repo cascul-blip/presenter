@@ -1,17 +1,20 @@
 # Presenter
 
-Presenter combines an ordered set of **Pictures** and a **Soundtrack** into a presentation video.
+Presenter combines an ordered set of **Pictures**, **Video Clips**, and a **Soundtrack** into a presentation video.
 
 ## Language
 
 **Project**  
-A saved presentation in one folder with its copied image files, **Soundtrack** files, and editing settings.
+A saved presentation in one folder with its copied image files, **Video Clip** files, **Soundtrack** files, and editing settings.
 
 **Picture**  
 A single entry in the timeline's order (with optional **Fixed Times**) that displays an imported image file. Multiple **Pictures** may reference the same image file.
 
+**Video Clip**  
+A single entry in the timeline's order that plays an imported video file at its full intrinsic duration while the **Soundtrack** fades out, pauses, and resumes afterward. Multiple **Video Clips** may reference the same video file.
+
 **Soundtrack**  
-The ordered songs that play back to back and determine the length of the video.
+The ordered songs that play back to back around any **Video Clips**, and together with **Video Clips** determine the length of the video.
 
 **Song Seam**  
 The point in the **Soundtrack** where one song ends and the next begins.
