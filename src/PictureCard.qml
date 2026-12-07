@@ -15,6 +15,7 @@ Rectangle {
     required property var startDrag
     property int insertionSide: 0
     signal pictureClicked(string pictureId, int modifiers)
+    signal pictureDoubleClicked(string pictureId)
     signal dragMoved(point position, point origin)
     signal dragReleased(point position, point origin)
 
@@ -171,6 +172,10 @@ Rectangle {
         onClicked: mouse => {
             if (!moved)
                 card.pictureClicked(card.picture.id, mouse.modifiers)
+        }
+        onDoubleClicked: {
+            if (!moved)
+                card.pictureDoubleClicked(card.picture.id)
         }
         onCanceled: backend.cancelPictureDrag()
     }
