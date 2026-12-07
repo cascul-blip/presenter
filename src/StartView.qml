@@ -37,6 +37,7 @@ Item {
                 objectName: "newProjectButton"
                 text: qsTr("New Project")
                 highlighted: true
+                hoverEnabled: true
                 Material.roundedScale: theme.radius
                 contentItem: Label {
                     text: createButton.text
@@ -48,9 +49,15 @@ Item {
                 background: Rectangle {
                     implicitHeight: 44
                     radius: theme.radius
-                    color: createButton.down ? Qt.darker(theme.accent, 1.2) : theme.accent
-                    border.width: createButton.visualFocus ? 2 : 0
-                    border.color: theme.accentForeground
+                    color: createButton.down
+                        ? Qt.darker(theme.accent, 1.2)
+                        : (createButton.hovered
+                            ? (theme.light ? Qt.darker(theme.accent, 1.08) : Qt.lighter(theme.accent, 1.12))
+                            : theme.accent)
+                    border.width: createButton.visualFocus ? 2 : (createButton.hovered ? 1 : 0)
+                    border.color: createButton.visualFocus
+                        ? theme.accentForeground
+                        : Qt.rgba(theme.accentForeground.r, theme.accentForeground.g, theme.accentForeground.b, 0.45)
                 }
                 onClicked: backend.newProject()
             }
@@ -58,12 +65,22 @@ Item {
                 id: openButton
                 objectName: "openProjectButton"
                 text: qsTr("Open Project")
+                hoverEnabled: true
                 Material.roundedScale: theme.radius
                 background: Rectangle {
                     implicitHeight: 44
                     radius: theme.radius
-                    color: openButton.down ? theme.colors.selection : page.panelColor
-                    border.color: openButton.visualFocus ? theme.accent : theme.colors.selection
+                    color: openButton.down
+                        ? theme.colors.selection
+                        : (openButton.hovered
+                            ? Qt.tint(theme.colors.selection, Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, theme.light ? 0.16 : 0.22))
+                            : page.panelColor)
+                    border.width: openButton.visualFocus ? 2 : 1
+                    border.color: openButton.visualFocus
+                        ? theme.accent
+                        : (openButton.hovered
+                            ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, theme.light ? 0.55 : 0.65)
+                            : theme.colors.selection)
                 }
                 onClicked: backend.openProject()
             }

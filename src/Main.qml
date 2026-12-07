@@ -159,10 +159,9 @@ ApplicationWindow {
             LayoutMirroring.enabled: translator.rightToLeft
             LayoutMirroring.childrenInherit: true
             // The single explicit action uses the same live catalog as the rest of the window.
-            Button {
+            WorkspaceButton {
                 text: qsTr("Close")
                 DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
-                Material.roundedScale: theme.radius
             }
         }
     }

@@ -316,17 +316,15 @@ Item {
         footer: DialogButtonBox {
             LayoutMirroring.enabled: translator.rightToLeft
             LayoutMirroring.childrenInherit: true
-            Button {
+            WorkspaceButton {
                 objectName: "cancelBulkRemove"
                 text: qsTr("Cancel")
                 DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
-                Material.roundedScale: theme.radius
             }
-            Button {
+            WorkspaceButton {
                 objectName: "confirmBulkRemove"
                 text: qsTr("Remove")
                 DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole
-                Material.roundedScale: theme.radius
             }
         }
         onAccepted: {

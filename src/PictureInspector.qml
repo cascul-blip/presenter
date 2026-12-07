@@ -62,10 +62,9 @@ Item {
                 text: qsTr("%1 Pictures selected").arg(inspector.selectedPictureIds.length)
                 wrapMode: Text.Wrap
             }
-            Button {
+            WorkspaceButton {
                 objectName: "bulkRemoveButton"
                 text: qsTr("Remove %1 Pictures").arg(inspector.selectedPictureIds.length)
-                Material.roundedScale: theme.radius
                 onClicked: inspector.removeSelectedRequested()
             }
             Item { Layout.fillHeight: true }
@@ -181,9 +180,8 @@ Item {
                     Layout.fillWidth: true
                     spacing: 2
 
-                    Button {
+                    WorkspaceButton {
                         objectName: "movePictureEarlier"
-                        flat: true
                         text: "↑ " + qsTr("Move earlier")
                         leftPadding: 5
                         rightPadding: 5
@@ -191,9 +189,8 @@ Item {
                         enabled: inspector.canMovePicture && inspector.picture.slot > 0
                         onClicked: inspector.movePicture(-1)
                     }
-                    Button {
+                    WorkspaceButton {
                         objectName: "movePictureLater"
-                        flat: true
                         text: "↓ " + qsTr("Move later")
                         leftPadding: 5
                         rightPadding: 5

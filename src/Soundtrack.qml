@@ -19,13 +19,11 @@ ColumnLayout {
     RowLayout {
         id: importRow
         Layout.fillWidth: true
-        Button {
+        WorkspaceButton {
             objectName: "importSongsButton"
             Layout.preferredHeight: 34
             text: qsTr("Import Songs")
-            flat: true
             font.pixelSize: 12
-            Material.roundedScale: theme.radius
             onClicked: backend.importSongs()
         }
         Label {
@@ -74,10 +72,16 @@ ColumnLayout {
                 onClicked: backend.seekPreview(songRow.index === 0 ? 0 : backend.songSeams[songRow.index - 1])
 
                 background: Rectangle {
-                    color: seekSong.hovered || seekSong.down ? theme.colors.selection : "transparent"
+                    color: seekSong.down
+                        ? Qt.tint(theme.colors.selection, Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, theme.light ? 0.26 : 0.34))
+                        : (seekSong.hovered
+                            ? Qt.tint(theme.colors.selection, Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, theme.light ? 0.16 : 0.22))
+                            : "transparent")
                     radius: 6
-                    border.width: seekSong.visualFocus ? 1 : 0
-                    border.color: theme.accent
+                    border.width: seekSong.visualFocus ? 2 : (seekSong.hovered || seekSong.down ? 1 : 0)
+                    border.color: seekSong.visualFocus || seekSong.down
+                        ? theme.accent
+                        : Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, theme.light ? 0.55 : 0.65)
                 }
 
                 contentItem: RowLayout {
@@ -114,42 +118,42 @@ ColumnLayout {
                     }
                 }
             }
-            ToolButton {
+            WorkspaceButton {
                 id: moveUp
                 objectName: "moveSongUp" + index
                 Layout.preferredWidth: 25
                 Layout.preferredHeight: 30
                 padding: 0
+                leftPadding: 0
+                rightPadding: 0
                 enabled: index > 0
-                text: "↑"
-                Accessible.name: qsTr("Move song up")
-                ToolTip.text: moveUp.Accessible.name
-                ToolTip.visible: hovered
+                glyph: "↑"
+                text: qsTr("Move song up")
                 onClicked: backend.moveSong(index, index - 1)
             }
-            ToolButton {
+            WorkspaceButton {
                 id: moveDown
                 objectName: "moveSongDown" + index
                 Layout.preferredWidth: 25
                 Layout.preferredHeight: 30
                 padding: 0
+                leftPadding: 0
+                rightPadding: 0
                 enabled: index + 1 < songList.count
-                text: "↓"
-                Accessible.name: qsTr("Move song down")
-                ToolTip.text: moveDown.Accessible.name
-                ToolTip.visible: hovered
+                glyph: "↓"
+                text: qsTr("Move song down")
                 onClicked: backend.moveSong(index, index + 1)
             }
-            ToolButton {
+            WorkspaceButton {
                 id: remove
                 objectName: "removeSong" + index
                 Layout.preferredWidth: 25
                 Layout.preferredHeight: 30
                 padding: 0
-                text: "×"
-                Accessible.name: qsTr("Remove song")
-                ToolTip.text: remove.Accessible.name
-                ToolTip.visible: hovered
+                leftPadding: 0
+                rightPadding: 0
+                glyph: "×"
+                text: qsTr("Remove song")
                 onClicked: backend.removeSong(index)
             }
         }

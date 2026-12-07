@@ -69,11 +69,24 @@ Rectangle {
             Layout.preferredWidth: 25
             Layout.preferredHeight: 30
             padding: 0
+            hoverEnabled: true
             text: section.minimized ? "▴" : "▾"
             Accessible.name: section.minimized ? qsTr("Expand %1").arg(section.title)
                                               : qsTr("Minimize %1").arg(section.title)
             ToolTip.text: Accessible.name
             ToolTip.visible: hovered
+            background: Rectangle {
+                radius: 6
+                color: disclosure.down
+                    ? Qt.tint(theme.colors.selection, Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, theme.light ? 0.26 : 0.34))
+                    : (disclosure.hovered
+                        ? Qt.tint(theme.colors.selection, Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, theme.light ? 0.16 : 0.22))
+                        : "transparent")
+                border.width: disclosure.visualFocus ? 2 : (disclosure.hovered || disclosure.down ? 1 : 0)
+                border.color: disclosure.visualFocus || disclosure.down
+                    ? theme.accent
+                    : Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, theme.light ? 0.55 : 0.65)
+            }
             onClicked: section.minimized = !section.minimized
         }
     }
