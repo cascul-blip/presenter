@@ -61,21 +61,42 @@ Rectangle {
             fillMode: Image.PreserveAspectCrop
         }
 
-        Label {
+        Row {
             anchors.top: parent.top
             anchors.left: parent.left
             anchors.margins: 5
-            leftPadding: 5
-            rightPadding: 5
-            topPadding: 2
-            bottomPadding: 2
-            text: String(card.picture.slot + 1).padStart(2, "0")
-            color: "white"
-            font.family: "monospace"
-            font.pixelSize: 10
-            background: Rectangle {
-                color: "#cc141416"
-                radius: 4
+            spacing: 4
+
+            Label {
+                leftPadding: 5
+                rightPadding: 5
+                topPadding: 2
+                bottomPadding: 2
+                text: String(card.picture.slot + 1).padStart(2, "0")
+                color: "white"
+                font.family: "monospace"
+                font.pixelSize: 10
+                background: Rectangle {
+                    color: "#cc141416"
+                    radius: 4
+                }
+            }
+
+            Label {
+                objectName: "pictureVideoBadge" + card.picture.slot
+                visible: Boolean(card.picture.isVideo)
+                leftPadding: 5
+                rightPadding: 5
+                topPadding: 2
+                bottomPadding: 2
+                text: "🎞"
+                Accessible.name: qsTr("Video Clip")
+                color: "white"
+                font.pixelSize: 10
+                background: Rectangle {
+                    color: "#cc141416"
+                    radius: 4
+                }
             }
         }
 

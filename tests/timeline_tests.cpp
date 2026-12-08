@@ -863,6 +863,125 @@ private slots:
         QCOMPARE(backend.project().pictures.size(), 2);
     }
 
+    void videoClipZoneTimingAndSongSeams() {
+        const QList<Timeline::Song> songs{
+            {"media/s1.mp3", "s1.mp3", 10'000'000},
+            {"media/s2.mp3", "s2.mp3", 10'000'000},
+        };
+        const QList<Timeline::Picture> items{
+            {"v1", "media/v1.mp4", "v1.mp4", {}, {}, {}, {}, Timeline::MediaKind::VideoClip, 5'000'000, {}},
+            {"p1", "media/p1.png", "p1.png"},
+            {"p2", "media/p2.png", "p2.png"},
+        };
+        const auto derived = Timeline::deriveTimeline(songs, items);
+        QVERIFY(derived.conflicts.isEmpty());
+        QCOMPARE(derived.durationUs, 25'000'000);
+        QCOMPARE(derived.songSeams, QList<Timeline::Time>{15'000'000});
+        QCOMPARE(derived.zones.size(), 1);
+        const auto &pics = derived.zones.first().pictures;
+        QCOMPARE(pics.size(), 3);
+        QCOMPARE(pics.at(0).startUs, 0);
+        QCOMPARE(pics.at(0).endUs, 5'000'000);
+        QCOMPARE(pics.at(1).startUs, 5'000'000);
+        QCOMPARE(pics.at(1).endUs, 15'000'000);
+        QCOMPARE(pics.at(2).startUs, 15'000'000);
+        QCOMPARE(pics.at(2).endUs, 25'000'000);
+    }
+
+    void videoClipFixedStartAndAutoShift() {
+        const QList<Timeline::Song> songs{{"media/s1.mp3", "s1.mp3", 20'000'000}};
+        QList<Timeline::Picture> items{
+            {"p1", "media/p1.png", "p1.png"},
+            {"p2", "media/p2.png", "p2.png", 10'000'000},
+        };
+        Timeline::Picture clip{"v1", "media/v1.mp4", "v1.mp4", {}, {}, {}, {},
+                               Timeline::MediaKind::VideoClip, 5'000'000, {}};
+        items = Timeline::insertPictureWithShift(items, 1, clip);
+        QCOMPARE(items.at(2).fixedStartUs.value_or(-1), 15'000'000);
+
+        const auto movedAfter = Timeline::previewMove(items, QString("v1"), 3);
+        QCOMPARE(movedAfter.at(1).id, QString("p2"));
+        QCOMPARE(movedAfter.at(1).fixedStartUs.value_or(-1), 10'000'000);
+
+        const auto removed = Timeline::removePicturesWithShift(items, QStringList{"v1"});
+        QCOMPARE(removed.size(), 2);
+        QCOMPARE(removed.at(1).fixedStartUs.value_or(-1), 10'000'000);
+
+        items[1].fixedStartUs = 22'000'000;
+        const auto conflictDerived = Timeline::deriveTimeline(songs, items);
+        QVERIFY(conflictDerived.conflicts.contains("v1"));
+    }
+
+    void soundtrackSegmentsAndFadeEdgeCases() {
+        const QList<Timeline::Song> songs{{"media/s1.mp3", "s1.mp3", 20'000'000}};
+
+        {
+            const QList<Timeline::Picture> items{
+                {"p1", "p1.png", "p1.png"},
+                {"v1", "v1.mp4", "v1.mp4", 10'000'000, {}, {}, {}, Timeline::MediaKind::VideoClip, 5'000'000, {}},
+                {"p2", "p2.png", "p2.png"},
+            };
+            const auto d = Timeline::deriveTimeline(songs, items);
+            const auto segs = Timeline::deriveSoundtrackSegments(d, items, 20'000'000);
+            QCOMPARE(segs.size(), 2);
+            QCOMPARE(segs.at(0).presStartUs, 0);
+            QCOMPARE(segs.at(0).presEndUs, 10'000'000);
+            QCOMPARE(segs.at(0).fadeInUs, 0);
+            QCOMPARE(segs.at(0).fadeOutUs, 1'000'000);
+            QCOMPARE(segs.at(1).presStartUs, 15'000'000);
+            QCOMPARE(segs.at(1).presEndUs, 25'000'000);
+            QCOMPARE(segs.at(1).soundtrackStartUs, 10'000'000);
+            QCOMPARE(segs.at(1).fadeInUs, 1'000'000);
+            QCOMPARE(segs.at(1).fadeOutUs, 0);
+
+            const auto midFadeOut = Timeline::soundtrackStateAt(segs, 9'500'000);
+            QVERIFY(midFadeOut.playing);
+            QCOMPARE(midFadeOut.soundtrackPositionUs, 9'500'000);
+            QVERIFY(qAbs(midFadeOut.gain - 0.5) < 0.01);
+
+            const auto inClip = Timeline::soundtrackStateAt(segs, 12'000'000);
+            QVERIFY(!inClip.playing);
+            QCOMPARE(inClip.soundtrackPositionUs, 10'000'000);
+            QCOMPARE(inClip.gain, 0.0);
+
+            const auto midFadeIn = Timeline::soundtrackStateAt(segs, 15'500'000);
+            QVERIFY(midFadeIn.playing);
+            QCOMPARE(midFadeIn.soundtrackPositionUs, 10'500'000);
+            QVERIFY(qAbs(midFadeIn.gain - 0.5) < 0.01);
+        }
+
+        {
+            const QList<Timeline::Picture> items{
+                {"p1", "p1.png", "p1.png"},
+                {"v1", "v1.mp4", "v1.mp4", 10'000'000, {}, {}, {}, Timeline::MediaKind::VideoClip, 5'000'000, {}},
+                {"v2", "v2.mp4", "v2.mp4", 15'000'000, {}, {}, {}, Timeline::MediaKind::VideoClip, 5'000'000, {}},
+                {"p2", "p2.png", "p2.png"},
+            };
+            const auto d = Timeline::deriveTimeline(songs, items);
+            const auto segs = Timeline::deriveSoundtrackSegments(d, items, 20'000'000);
+            QCOMPARE(segs.size(), 2);
+            QCOMPARE(segs.at(0).presEndUs, 10'000'000);
+            QCOMPARE(segs.at(1).presStartUs, 20'000'000);
+            QVERIFY(!Timeline::soundtrackStateAt(segs, 15'000'000).playing);
+        }
+
+        {
+            const QList<Timeline::Picture> items{
+                {"p1", "p1.png", "p1.png"},
+                {"v1", "v1.mp4", "v1.mp4", 5'000'000, {}, {}, {}, Timeline::MediaKind::VideoClip, 5'000'000, {}},
+                {"p2", "p2.png", "p2.png"},
+                {"v2", "v2.mp4", "v2.mp4", 11'200'000, {}, {}, {}, Timeline::MediaKind::VideoClip, 5'000'000, {}},
+                {"p3", "p3.png", "p3.png"},
+            };
+            const auto d = Timeline::deriveTimeline(songs, items);
+            const auto segs = Timeline::deriveSoundtrackSegments(d, items, 20'000'000);
+            QCOMPARE(segs.size(), 3);
+            QCOMPARE(segs.at(1).presEndUs - segs.at(1).presStartUs, 1'200'000);
+            QCOMPARE(segs.at(1).fadeInUs, 600'000);
+            QCOMPARE(segs.at(1).fadeOutUs, 600'000);
+        }
+    }
+
 };
 
 QTEST_MAIN(TimelineTests)

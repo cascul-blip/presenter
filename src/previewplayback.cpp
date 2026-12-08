@@ -8,17 +8,20 @@
 #include <utility>
 
 void PreviewPlayback::setSoundtrack(const QString &folder, const QList<Timeline::Song> &songs,
+                                    const QList<Timeline::SoundtrackSegment> &segments,
                                     Timeline::Time durationUs, quint64 projectSession) {
     const bool projectChanged = projectSession != m_projectSession;
-    if (!projectChanged && durationUs == m_durationUs && std::equal(m_songs.cbegin(), m_songs.cend(),
-            songs.cbegin(), songs.cend(), [](const auto &left, const auto &right) {
-                return left.path == right.path && left.durationUs == right.durationUs;
-            }))
+    if (!projectChanged && durationUs == m_durationUs && m_segments == segments
+        && std::equal(m_songs.cbegin(), m_songs.cend(), songs.cbegin(), songs.cend(),
+                      [](const auto &left, const auto &right) {
+                          return left.path == right.path && left.durationUs == right.durationUs;
+                      }))
         return;
 
     m_projectSession = projectSession;
     m_folder = folder;
     m_songs = songs;
+    m_segments = segments;
     m_durationUs = durationUs;
     if (projectChanged || durationUs == 0) {
         setPlaying(false);
@@ -31,22 +34,48 @@ void PreviewPlayback::seek(Timeline::Time positionUs) {
     setPosition(std::clamp(positionUs, Timeline::Time{0}, m_durationUs));
     if (!m_playing)
         return;
-    if (m_positionUs == m_durationUs) {
+    if (m_positionUs >= m_durationUs) {
         setPlaying(false);
         return;
     }
-    const auto song = Timeline::songAt(m_songs, m_positionUs);
-    Q_ASSERT(song);
+
+    const auto state = Timeline::soundtrackStateAt(m_segments, m_positionUs);
+    if (!state.playing) {
+        m_pendingSeekMs.reset();
+        if (m_player)
+            m_player->pause();
+        if (m_audio)
+            m_audio->setVolume(0.0f);
+        startClipTimer();
+        return;
+    }
+
+    stopClipTimer();
+    for (const auto &seg : m_segments) {
+        if (m_positionUs >= seg.presStartUs && m_positionUs < seg.presEndUs) {
+            m_segmentPresStartUs = seg.presStartUs;
+            m_segmentPresEndUs = seg.presEndUs;
+            m_segmentSoundtrackStartUs = seg.soundtrackStartUs;
+            break;
+        }
+    }
+
+    const auto song = Timeline::songAt(m_songs, state.soundtrackPositionUs);
+    if (!song) {
+        setPlaying(false);
+        return;
+    }
     const auto &entry = m_songs.at(song->index);
     const QUrl source = QUrl::fromLocalFile(QDir(m_folder).filePath(entry.path));
-    const auto startUs = m_positionUs - song->offsetUs;
+    const auto songStartAudioUs = state.soundtrackPositionUs - song->offsetUs;
     // A repeated file at another Song Seam starts a separate playback segment.
-    const bool songChanged = !m_player || m_songStartUs != startUs || m_player->source() != source;
-    m_songStartUs = startUs;
-    m_songEndUs = startUs + std::min(entry.durationUs, m_durationUs - startUs);
+    const bool songChanged = !m_player || m_songStartUs != songStartAudioUs || m_player->source() != source;
+    m_songStartUs = songStartAudioUs;
+    m_songEndUs = songStartAudioUs + entry.durationUs;
     m_pendingSeekMs = song->offsetUs / 1000;
     if (songChanged)
         loadSong(source);
+    updateAudioGain(m_positionUs);
     applyPendingSeek();
 }
 
@@ -72,6 +101,7 @@ void PreviewPlayback::setPlaying(bool playing) {
     m_playing = playing;
     if (!playing) {
         m_pendingSeekMs.reset();
+        stopClipTimer();
         if (m_player)
             m_player->pause();
     }
@@ -87,11 +117,18 @@ void PreviewPlayback::loadSong(const QUrl &source) {
     m_player = player;
     player->setAudioOutput(m_audio);
     connect(player, &QMediaPlayer::positionChanged, this, [this, player](qint64 positionMs) {
-        if (player != m_player || !m_playing || m_pendingSeekMs)
+        if (player != m_player || !m_playing || m_pendingSeekMs || m_clipTimer.isActive())
             return;
         const auto maxOffsetUs = m_songEndUs - m_songStartUs - 1;
         const auto offsetUs = positionMs > maxOffsetUs / 1000 ? maxOffsetUs : positionMs * 1000;
-        setPosition(std::max(m_positionUs, m_songStartUs + offsetUs));
+        const auto audioPosUs = m_songStartUs + offsetUs;
+        const auto presPosUs = m_segmentPresStartUs + (audioPosUs - m_segmentSoundtrackStartUs);
+        if (presPosUs >= m_segmentPresEndUs) {
+            seek(m_segmentPresEndUs);
+            return;
+        }
+        setPosition(std::max(m_positionUs, presPosUs));
+        updateAudioGain(m_positionUs);
     });
     connect(player, &QMediaPlayer::seekableChanged, player, [this, player] {
         if (player == m_player)
@@ -100,10 +137,12 @@ void PreviewPlayback::loadSong(const QUrl &source) {
     connect(player, &QMediaPlayer::mediaStatusChanged, player, [this, player] {
         if (player != m_player)
             return;
-        if (player->mediaStatus() == QMediaPlayer::EndOfMedia && m_playing && !m_pendingSeekMs)
-            seek(m_songEndUs);
-        else
+        if (player->mediaStatus() == QMediaPlayer::EndOfMedia && m_playing && !m_pendingSeekMs && !m_clipTimer.isActive()) {
+            const auto nextPresUs = m_segmentPresStartUs + (m_songEndUs - m_segmentSoundtrackStartUs);
+            seek(std::min(nextPresUs, m_segmentPresEndUs));
+        } else {
             applyPendingSeek();
+        }
     }, Qt::QueuedConnection);
     connect(player, &QMediaPlayer::errorOccurred, player, [this, player](QMediaPlayer::Error, const QString &message) {
         if (player != m_player)
@@ -115,6 +154,44 @@ void PreviewPlayback::loadSong(const QUrl &source) {
         unloadSong();
     }, Qt::QueuedConnection);
     player->setSource(source);
+}
+
+void PreviewPlayback::startClipTimer() {
+    m_clipTimerBaseUs = m_positionUs;
+    m_clipElapsed.restart();
+    if (!m_clipTimer.isActive()) {
+        disconnect(&m_clipTimer, nullptr, this, nullptr);
+        connect(&m_clipTimer, &QTimer::timeout, this, &PreviewPlayback::advanceClipTimer);
+        m_clipTimer.start(33);
+    }
+}
+
+void PreviewPlayback::stopClipTimer() {
+    m_clipTimer.stop();
+}
+
+void PreviewPlayback::advanceClipTimer() {
+    if (!m_playing) {
+        stopClipTimer();
+        return;
+    }
+    const Timeline::Time nextPos = std::min(m_durationUs, m_clipTimerBaseUs + m_clipElapsed.elapsed() * 1000);
+    setPosition(nextPos);
+    if (nextPos >= m_durationUs) {
+        setPlaying(false);
+        return;
+    }
+    if (Timeline::soundtrackStateAt(m_segments, nextPos).playing) {
+        stopClipTimer();
+        seek(nextPos);
+    }
+}
+
+void PreviewPlayback::updateAudioGain(Timeline::Time presPosUs) {
+    if (!m_audio)
+        return;
+    const auto state = Timeline::soundtrackStateAt(m_segments, presPosUs);
+    m_audio->setVolume(static_cast<float>(state.gain));
 }
 
 void PreviewPlayback::unloadSong() {

@@ -38,6 +38,9 @@ class Backend : public QObject {
     Q_PROPERTY(QStringList draggedPictureIds READ draggedPictureIds NOTIFY pictureDragChanged)
     Q_PROPERTY(qint64 previewPositionUs READ previewPositionUs NOTIFY previewPositionChanged)
     Q_PROPERTY(QUrl previewPictureUrl READ previewPictureUrl NOTIFY previewPictureChanged)
+    Q_PROPERTY(bool previewIsVideo READ previewIsVideo NOTIFY previewPictureChanged)
+    Q_PROPERTY(QUrl previewVideoUrl READ previewVideoUrl NOTIFY previewPictureChanged)
+    Q_PROPERTY(qint64 previewVideoOffsetMs READ previewVideoOffsetMs NOTIFY previewPositionChanged)
     Q_PROPERTY(bool previewPlaying READ previewPlaying NOTIFY previewPlayingChanged)
 
 public:
@@ -78,6 +81,9 @@ public:
 
     qint64 previewPositionUs() const { return m_preview.positionUs(); }
     QUrl previewPictureUrl() const;
+    bool previewIsVideo() const;
+    QUrl previewVideoUrl() const;
+    qint64 previewVideoOffsetMs() const;
     bool previewPlaying() const { return m_preview.playing(); }
 
     Q_INVOKABLE void seekPreview(qint64 positionUs) { m_preview.seek(positionUs); }
@@ -140,6 +146,10 @@ private:
     void probeNextSong();
     void cancelSongImports();
     void addProbedSong(const QString &source, const MediaProcessRunner::ProbeResult &result);
+    void probeNextVideo();
+    void cancelVideoImports();
+    void addProbedVideo(const QString &source, const QString &relativePath, const QString &thumbnailRelativePath,
+                        const MediaProcessRunner::ProbeResult &result);
     void saveSoundtrack(QList<ProjectStore::Song> songs);
     qsizetype pictureIndex(const QString &pictureId) const;
     void savePictures(QList<ProjectStore::Picture> pictures);
@@ -149,6 +159,7 @@ private:
     bool persistEdit(const ProjectStore::Project &next);
     void publishEdit(ProjectStore::Project next);
     void updateTimeline();
+    QString activePreviewPictureId() const;
     void updatePictureDrag(QList<ProjectStore::Picture> candidate, int slot,
                            std::optional<QString> initialZoneName = std::nullopt);
     QVariantMap pictureCard(const ProjectStore::Picture &picture, qsizetype slot,
@@ -163,6 +174,7 @@ private:
     qsizetype m_historyIndex = 0;
     Timeline::Derived m_timeline;
     PreviewPlayback m_preview;
+    QString m_activePreviewPictureId;
     struct PictureDrag {
         QStringList pictureIds;
         QList<ProjectStore::Picture> base;
@@ -180,6 +192,8 @@ private:
     quint64 m_projectSession = 0;
     QObject *m_songImportContext = nullptr;
     QStringList m_pendingSongs;
+    QObject *m_videoImportContext = nullptr;
+    QStringList m_pendingVideos;
     bool m_choosingExportDestination = false;
     bool m_exportInProgress = false;
     bool m_exportCancelling = false;

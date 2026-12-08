@@ -20,6 +20,12 @@ bool supportedPicture(const QString &path) {
     return extension == "jpg" || extension == "jpeg" || extension == "png";
 }
 
+bool supportedVideo(const QString &path) {
+    const QString extension = QFileInfo(path).suffix().toLower();
+    return extension == "mp4" || extension == "mov" || extension == "mkv"
+        || extension == "webm" || extension == "avi" || extension == "m4v";
+}
+
 QString newPictureId() {
     return QUuid::createUuid().toString(QUuid::WithoutBraces);
 }
@@ -45,7 +51,11 @@ Backend::Backend(FilePicker &filePicker, QSettings &settings, QObject *parent)
       m_recentProjects(settings.value(recentProjectsKey).toStringList()) {
     connect(&m_preview, &PreviewPlayback::positionChanged, this, [this] {
         emit previewPositionChanged();
-        emit previewPictureChanged();
+        const QString nextId = activePreviewPictureId();
+        if (nextId != m_activePreviewPictureId) {
+            m_activePreviewPictureId = nextId;
+            emit previewPictureChanged();
+        }
     });
     connect(&m_preview, &PreviewPlayback::playingChanged, this, &Backend::previewPlayingChanged);
     connect(&m_preview, &PreviewPlayback::playbackError, this, &Backend::setErrorMessage);
@@ -58,6 +68,7 @@ Backend::Backend(FilePicker &filePicker, QSettings &settings, MediaProcessRunner
 
 Backend::~Backend() {
     delete std::exchange(m_songImportContext, nullptr);
+    delete std::exchange(m_videoImportContext, nullptr);
 }
 
 QString Backend::projectName() const {
@@ -85,6 +96,7 @@ void Backend::closeProject() {
         return;
     ++m_projectSession;
     cancelSongImports();
+    cancelVideoImports();
     m_project = {};
     resetHistory();
     updateTimeline();
@@ -121,6 +133,7 @@ void Backend::loadProject(const QString &folder, bool create) {
 
     ++m_projectSession;
     cancelSongImports();
+    cancelVideoImports();
     m_project = std::move(project);
     resetHistory();
     updateTimeline();
@@ -283,7 +296,10 @@ void Backend::saveSoundtrack(QList<ProjectStore::Song> songs) {
 
 void Backend::importPictures() {
     pickImportFiles(tr("Import Pictures"),
-                    {tr("Image files"), {"*.jpeg", "*.JPEG", "*.jpg", "*.JPG", "*.png", "*.PNG"}},
+                    {tr("Image and video files"),
+                     {"*.jpeg", "*.JPEG", "*.jpg", "*.JPG", "*.png", "*.PNG",
+                      "*.mp4", "*.MP4", "*.mov", "*.MOV", "*.mkv", "*.MKV",
+                      "*.webm", "*.WEBM", "*.avi", "*.AVI", "*.m4v", "*.M4V"}},
                     &Backend::importPictureUrls);
 }
 
@@ -295,7 +311,15 @@ void Backend::importPictureUrls(const QList<QUrl> &urls) {
     QString error;
     for (const QUrl &url : urls) {
         const QFileInfo source(url.toLocalFile());
-        if (!url.isLocalFile() || !source.isFile() || !supportedPicture(source.fileName())) {
+        if (!url.isLocalFile() || !source.isFile()) {
+            error = tr("Choose local JPEG or PNG files to import.");
+            continue;
+        }
+        if (supportedVideo(source.fileName())) {
+            m_pendingVideos.append(source.absoluteFilePath());
+            continue;
+        }
+        if (!supportedPicture(source.fileName())) {
             error = tr("Choose local JPEG or PNG files to import.");
             continue;
         }
@@ -325,6 +349,71 @@ void Backend::importPictureUrls(const QList<QUrl> &urls) {
     setErrorMessage(error);
     if (pictures.size() != m_project.pictures.size())
         savePictures(std::move(pictures));
+
+    if (!m_videoImportContext && !m_pendingVideos.isEmpty()) {
+        m_videoImportContext = new QObject(this);
+        probeNextVideo();
+    }
+}
+
+void Backend::probeNextVideo() {
+    if (m_pendingVideos.isEmpty()) {
+        cancelVideoImports();
+        return;
+    }
+
+    const QString source = m_pendingVideos.takeFirst();
+    const QFileInfo sourceInfo(source);
+    const QDir folder(projectFolder());
+    const QString relative = folder.relativeFilePath(sourceInfo.canonicalFilePath());
+    const bool ownsMedia = relative.startsWith("media/") && ProjectStore::normalizeMediaPath(relative) == relative
+        && !QFileInfo(folder.filePath("media")).isSymLink();
+    QString path = ownsMedia ? relative : QString();
+    if (!ownsMedia) {
+        const QString copyError = ProjectStore::copyMedia(m_project, sourceInfo.absoluteFilePath(), path);
+        if (!copyError.isEmpty()) {
+            setErrorMessage(copyError);
+            probeNextVideo();
+            return;
+        }
+    }
+
+    const QString thumbRel = "media/" + QUuid::createUuid().toString(QUuid::WithoutBraces) + "-thumb.png";
+    const QString thumbAbs = folder.filePath(thumbRel);
+    const QPointer<QObject> context(m_videoImportContext);
+    m_mediaRunner->probeVideo(folder.filePath(path), thumbAbs, context,
+                              [backend = QPointer<Backend>(this), context, source, path, thumbRel](
+                                  MediaProcessRunner::ProbeResult result) {
+        if (!backend || !context || backend->m_videoImportContext != context)
+            return;
+        backend->addProbedVideo(source, path, thumbRel, result);
+        if (backend && backend->m_videoImportContext == context)
+            backend->probeNextVideo();
+    });
+}
+
+void Backend::cancelVideoImports() {
+    m_pendingVideos.clear();
+    if (QObject *context = std::exchange(m_videoImportContext, nullptr))
+        context->deleteLater();
+}
+
+void Backend::addProbedVideo(const QString &source, const QString &relativePath, const QString &thumbnailRelativePath,
+                             const MediaProcessRunner::ProbeResult &result) {
+    if (!result.error.isEmpty()) {
+        setErrorMessage(result.error);
+        return;
+    }
+    if (result.durationUs <= 0 || result.durationUs > std::numeric_limits<qint64>::max() - soundtrackDurationUs()) {
+        setErrorMessage(tr("Could not read the video duration of %1.").arg(QFileInfo(source).fileName()));
+        return;
+    }
+    const QString actualThumb = QFileInfo(QDir(projectFolder()).filePath(thumbnailRelativePath)).isFile()
+        ? thumbnailRelativePath : QString();
+    auto pictures = m_project.pictures;
+    pictures.append({newPictureId(), relativePath, QFileInfo(source).fileName(), {}, {}, {}, {},
+                     Timeline::MediaKind::VideoClip, result.durationUs, actualThumb});
+    savePictures(std::move(pictures));
 }
 
 void Backend::importMediaUrls(const QList<QUrl> &urls) {
@@ -335,7 +424,7 @@ void Backend::importMediaUrls(const QList<QUrl> &urls) {
     QList<QUrl> pictures, songs;
     bool unsupported = false;
     for (const QUrl &url : urls) {
-        if (supportedPicture(url.path()))
+        if (supportedPicture(url.path()) || supportedVideo(url.path()))
             pictures.append(url);
         else if (supportedSong(url.path()))
             songs.append(url);
@@ -366,9 +455,11 @@ void Backend::reusePicture(const QString &pictureId) {
     if (index < 0)
         return;
 
-    auto pictures = m_project.pictures;
     const auto &original = m_project.pictures.at(index);
-    pictures.insert(index + 1, {newPictureId(), original.path, original.name, {}, {}});
+    auto pictures = Timeline::insertPictureWithShift(
+        m_project.pictures, index + 1,
+        {newPictureId(), original.path, original.name, {}, {}, {}, {},
+         original.kind, original.durationUs, original.thumbnailPath});
     setErrorMessage({});
     savePictures(std::move(pictures));
 }
@@ -381,12 +472,7 @@ void Backend::removePictures(const QStringList &pictureIds) {
     if (pictureIds.isEmpty())
         return;
 
-    QList<ProjectStore::Picture> pictures;
-    pictures.reserve(m_project.pictures.size());
-    for (const auto &picture : m_project.pictures) {
-        if (!pictureIds.contains(picture.id))
-            pictures.append(picture);
-    }
+    auto pictures = Timeline::removePicturesWithShift(m_project.pictures, pictureIds);
     if (pictures.size() == m_project.pictures.size())
         return;
 
@@ -397,6 +483,8 @@ void Backend::removePictures(const QStringList &pictureIds) {
 void Backend::toggleFixedTime(const QString &pictureId, bool start, bool fixed) {
     const qsizetype index = pictureIndex(pictureId);
     if (index < 0 || m_timeline.durationUs <= 0)
+        return;
+    if (!start && m_project.pictures.at(index).isVideo())
         return;
     auto next = m_project;
     auto &pictures = next.pictures;
@@ -629,9 +717,11 @@ bool Backend::persistEdit(const ProjectStore::Project &next) {
 
 void Backend::publishEdit(ProjectStore::Project next) {
     const bool changedSoundtrack = m_project.soundtrack != next.soundtrack;
+    const auto prevDuration = m_timeline.durationUs;
+    const auto prevSeams = m_timeline.songSeams;
     m_project = std::move(next);
     updateTimeline();
-    if (changedSoundtrack)
+    if (changedSoundtrack || m_timeline.durationUs != prevDuration || m_timeline.songSeams != prevSeams)
         emit soundtrackChanged();
     emit historyChanged();
 }
@@ -651,13 +741,67 @@ QUrl Backend::previewPictureUrl() const {
     if (!interval)
         return {};
     const qsizetype index = pictureIndex(interval->pictureId);
-    return index < 0 ? QUrl{} : QUrl::fromLocalFile(QDir(projectFolder()).filePath(m_project.pictures.at(index).path));
+    if (index < 0 || m_project.pictures.at(index).isVideo())
+        return {};
+    return QUrl::fromLocalFile(QDir(projectFolder()).filePath(m_project.pictures.at(index).path));
+}
+
+bool Backend::previewIsVideo() const {
+    if (m_timeline.durationUs <= 0)
+        return false;
+    const auto position = std::min(previewPositionUs(), m_timeline.durationUs - 1);
+    const auto *interval = Timeline::pictureAt(m_timeline, position);
+    if (!interval)
+        return false;
+    const qsizetype index = pictureIndex(interval->pictureId);
+    return index >= 0 && m_project.pictures.at(index).isVideo();
+}
+
+QUrl Backend::previewVideoUrl() const {
+    if (m_timeline.durationUs <= 0)
+        return {};
+    const auto position = std::min(previewPositionUs(), m_timeline.durationUs - 1);
+    const auto *interval = Timeline::pictureAt(m_timeline, position);
+    if (!interval)
+        return {};
+    const qsizetype index = pictureIndex(interval->pictureId);
+    if (index < 0 || !m_project.pictures.at(index).isVideo())
+        return {};
+    return QUrl::fromLocalFile(QDir(projectFolder()).filePath(m_project.pictures.at(index).path));
+}
+
+qint64 Backend::previewVideoOffsetMs() const {
+    if (m_timeline.durationUs <= 0)
+        return 0;
+    const auto position = std::min(previewPositionUs(), m_timeline.durationUs - 1);
+    const auto *interval = Timeline::pictureAt(m_timeline, position);
+    if (!interval)
+        return 0;
+    const qsizetype index = pictureIndex(interval->pictureId);
+    if (index < 0 || !m_project.pictures.at(index).isVideo())
+        return 0;
+    return std::max<qint64>(0, (position - interval->startUs) / 1000);
+}
+
+QString Backend::activePreviewPictureId() const {
+    if (m_timeline.durationUs <= 0)
+        return {};
+    const auto position = std::min(previewPositionUs(), m_timeline.durationUs - 1);
+    const auto *interval = Timeline::pictureAt(m_timeline, position);
+    return interval ? interval->pictureId : QString{};
 }
 
 void Backend::updateTimeline() {
     m_timeline = Timeline::deriveTimeline(m_project.soundtrack, m_project.pictures, m_project.initialZoneName);
-    m_preview.setSoundtrack(m_project.folder, m_project.soundtrack, m_timeline.durationUs, m_projectSession);
+    Timeline::Time rawSoundtrackDuration = 0;
+    for (const auto &song : m_project.soundtrack) {
+        if (song.durationUs > 0)
+            rawSoundtrackDuration += song.durationUs;
+    }
+    const auto segments = Timeline::deriveSoundtrackSegments(m_timeline, m_project.pictures, rawSoundtrackDuration);
+    m_preview.setSoundtrack(m_project.folder, m_project.soundtrack, segments, m_timeline.durationUs, m_projectSession);
     cancelPictureDrag();
+    m_activePreviewPictureId = activePreviewPictureId();
     emit timelineChanged();
     emit previewPictureChanged();
 }
@@ -669,7 +813,11 @@ QVariantMap Backend::pictureCard(const ProjectStore::Picture &picture, qsizetype
     card.insert("name", picture.name);
     card.insert("path", picture.path);
     card.insert("slot", slot);
-    card.insert("source", QUrl::fromLocalFile(QDir(projectFolder()).filePath(picture.path)));
+    card.insert("isVideo", picture.isVideo());
+    card.insert("durationUs", picture.durationUs);
+    const QString displayPath = picture.isVideo() ? picture.thumbnailPath : picture.path;
+    card.insert("source", displayPath.isEmpty() ? QUrl{} : QUrl::fromLocalFile(QDir(projectFolder()).filePath(displayPath)));
+    card.insert("mediaSource", QUrl::fromLocalFile(QDir(projectFolder()).filePath(picture.path)));
     return card;
 }
 
@@ -692,10 +840,15 @@ QVariantMap Backend::pictureTiming(const ProjectStore::Picture &picture, const T
             break;
         }
     }
+    const qint64 fallbackEnd = picture.isVideo()
+        ? (picture.fixedStartUs ? *picture.fixedStartUs + picture.durationUs : picture.durationUs)
+        : picture.fixedEndUs.value_or(0);
     return {{"timed", interval != nullptr}, {"conflicts", conflicts},
-            {"hasFixedStart", picture.fixedStartUs.has_value()}, {"hasFixedEnd", picture.fixedEndUs.has_value()},
+            {"isVideo", picture.isVideo()}, {"durationUs", picture.durationUs},
+            {"hasFixedStart", picture.fixedStartUs.has_value()},
+            {"hasFixedEnd", !picture.isVideo() && picture.fixedEndUs.has_value()},
             {"startUs", interval ? interval->startUs : picture.fixedStartUs.value_or(0)},
-            {"endUs", interval ? interval->endUs : picture.fixedEndUs.value_or(0)}};
+            {"endUs", interval ? interval->endUs : fallbackEnd}};
 }
 
 bool Backend::exportReady() const {

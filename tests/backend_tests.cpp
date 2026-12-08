@@ -1030,6 +1030,94 @@ private slots:
         QVERIFY2(problems.isEmpty(), qPrintable(problems.join('\n')));
     }
 
+    void videoClipsImportPersistAndUndo() {
+        QTemporaryDir root;
+        const QString projectDir = root.filePath("proj");
+        QVERIFY(QDir().mkpath(projectDir));
+        const QString clipSrc = root.filePath("sample.mp4");
+        QVERIFY(write(clipSrc, "fake-mp4-data"));
+
+        QSettings settings(root.filePath("s.ini"), QSettings::IniFormat);
+        FakeFilePicker picker;
+        picker.folder = projectDir;
+        FakeMediaProcessRunner runner;
+        Backend backend(picker, settings, runner);
+        backend.newProject();
+
+        backend.importPictureUrls({QUrl::fromLocalFile(clipSrc)});
+        QCOMPARE(runner.videoProbes.size(), 1);
+        runner.completeVideoProbe(4'000'000);
+
+        QCOMPARE(backend.project().pictures.size(), 1);
+        const auto &clip = backend.project().pictures.first();
+        QVERIFY(clip.isVideo());
+        QCOMPARE(clip.durationUs, 4'000'000);
+        QVERIFY(QFileInfo(QDir(projectDir).filePath(clip.path)).isFile());
+
+        ProjectStore::Project reloaded;
+        QCOMPARE(ProjectStore::open(projectDir, reloaded), QString());
+        QCOMPARE(reloaded.pictures.size(), 1);
+        QVERIFY(reloaded.pictures.first().isVideo());
+        QCOMPARE(reloaded.pictures.first().durationUs, 4'000'000);
+
+        backend.undo();
+        QCOMPARE(backend.project().pictures.size(), 0);
+        QVERIFY(QFileInfo(QDir(projectDir).filePath(clip.path)).isFile());
+        backend.redo();
+        QCOMPARE(backend.project().pictures.size(), 1);
+    }
+
+    void previewPictureChangedOnlyOnItemTransition() {
+        QTemporaryDir root;
+        const QString projectDir = root.filePath("proj");
+        QVERIFY(QDir().mkpath(projectDir));
+        const QString songSrc = root.filePath("song.wav");
+        QVERIFY(writeTestTrack(songSrc));
+        const QString picSrc = root.filePath("pic.png");
+        QImage(16, 16, QImage::Format_RGB32).save(picSrc, "PNG");
+        const QString clipSrc = root.filePath("clip.mp4");
+        QVERIFY(write(clipSrc, "fake-mp4-data"));
+
+        QSettings settings(root.filePath("s.ini"), QSettings::IniFormat);
+        FakeFilePicker picker;
+        picker.folder = projectDir;
+        FakeMediaProcessRunner runner;
+        Backend backend(picker, settings, runner);
+        backend.newProject();
+
+        backend.importSongUrls({QUrl::fromLocalFile(songSrc)});
+        runner.completeProbe(10'000'000);
+        backend.importPictureUrls({QUrl::fromLocalFile(picSrc), QUrl::fromLocalFile(clipSrc)});
+        runner.completeVideoProbe(5'000'000);
+
+        // Picture is [0, 10s), Video Clip is [10s, 15s).
+        backend.seekPreview(0);
+        QVERIFY(!backend.previewIsVideo());
+
+        QSignalSpy pictureChanged(&backend, &Backend::previewPictureChanged);
+        // Seeking within the same Picture must not emit previewPictureChanged.
+        backend.seekPreview(3'000'000);
+        backend.seekPreview(7'000'000);
+        QCOMPARE(pictureChanged.count(), 0);
+
+        // Crossing into the Video Clip emits previewPictureChanged once.
+        backend.seekPreview(10'000'000);
+        QCOMPARE(pictureChanged.count(), 1);
+        QVERIFY(backend.previewIsVideo());
+        QCOMPARE(backend.previewVideoOffsetMs(), 0);
+
+        // Seeking within the same Video Clip must not emit previewPictureChanged.
+        backend.seekPreview(11'500'000);
+        backend.seekPreview(13'200'000);
+        QCOMPARE(pictureChanged.count(), 1);
+        QCOMPARE(backend.previewVideoOffsetMs(), 3200);
+
+        // Crossing back to the Picture emits previewPictureChanged once.
+        backend.seekPreview(5'000'000);
+        QCOMPARE(pictureChanged.count(), 2);
+        QVERIFY(!backend.previewIsVideo());
+    }
+
 };
 
 QTEST_MAIN(BackendTests)

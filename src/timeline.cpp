@@ -16,15 +16,41 @@ QString normalizeZoneName(QString name) {
 Derived deriveTimeline(const QList<Song> &songs, const QList<Picture> &pictures,
                        const QString &initialZoneName) {
     Derived result;
+    Time soundtrackDurationUs = 0;
+    QList<Time> rawSongSeams;
     for (const Song &song : songs) {
         if (song.durationUs <= 0)
             continue;
-        if (result.durationUs > 0)
-            result.songSeams.append(result.durationUs);
-        result.durationUs += std::min(song.durationUs, std::numeric_limits<Time>::max() - result.durationUs);
-        if (result.durationUs == std::numeric_limits<Time>::max())
+        if (soundtrackDurationUs > 0)
+            rawSongSeams.append(soundtrackDurationUs);
+        soundtrackDurationUs += std::min(song.durationUs, std::numeric_limits<Time>::max() - soundtrackDurationUs);
+        if (soundtrackDurationUs == std::numeric_limits<Time>::max())
             break;
     }
+    result.durationUs = soundtrackDurationUs;
+    if (soundtrackDurationUs > 0) {
+        for (const Picture &picture : pictures) {
+            if (picture.isVideo() && picture.durationUs > 0) {
+                result.durationUs += std::min(picture.durationUs, std::numeric_limits<Time>::max() - result.durationUs);
+                if (result.durationUs == std::numeric_limits<Time>::max())
+                    break;
+            }
+        }
+    }
+    result.songSeams = rawSongSeams;
+
+    auto effectiveEnd = [](const Picture &picture) -> std::optional<Time> {
+        if (picture.isVideo()) {
+            if (!picture.fixedStartUs)
+                return std::nullopt;
+            Time end = 0;
+            if (qAddOverflow(*picture.fixedStartUs, picture.durationUs, &end))
+                return std::numeric_limits<Time>::max();
+            return end;
+        }
+        return picture.fixedEndUs;
+    };
+
     struct Anchor {
         qsizetype slot;
         Time time;
@@ -43,22 +69,22 @@ Derived deriveTimeline(const QList<Song> &songs, const QList<Picture> &pictures,
     std::optional<Time> previousMaximum;
     for (qsizetype index = 0; index < pictures.size(); ++index) {
         const Picture &picture = pictures.at(index);
-        if (outsideSoundtrack(picture.fixedStartUs))
+        const auto start = picture.fixedStartUs;
+        const auto end = effectiveEnd(picture);
+        if (outsideSoundtrack(start))
             result.conflicts[picture.id].append(Conflict::StartOutOfRange);
-        if (outsideSoundtrack(picture.fixedEndUs))
+        if (outsideSoundtrack(end))
             result.conflicts[picture.id].append(Conflict::EndOutOfRange);
-        if (picture.fixedStartUs && picture.fixedEndUs && *picture.fixedEndUs <= *picture.fixedStartUs)
+        if (start && end && *end <= *start)
             result.conflicts[picture.id].append(Conflict::NonPositiveSpan);
 
-        const auto &start = picture.fixedStartUs;
-        const auto &end = picture.fixedEndUs;
         if (start) {
-            boundaries.append({index, *picture.fixedStartUs,
+            boundaries.append({index, *start,
                                {ZoneAnchorKind::PictureStart, picture.id},
                                normalizeZoneName(picture.startZoneName)});
         }
         if (end) {
-            boundaries.append({index + 1, *picture.fixedEndUs,
+            boundaries.append({index + 1, *end,
                                {ZoneAnchorKind::PictureEnd, picture.id},
                                normalizeZoneName(picture.endZoneName)});
         }
@@ -70,13 +96,15 @@ Derived deriveTimeline(const QList<Song> &songs, const QList<Picture> &pictures,
     }
     std::optional<Time> nextMinimum;
     for (auto it = pictures.crbegin(); it != pictures.crend(); ++it) {
-        for (const auto &time : {it->fixedStartUs, it->fixedEndUs}) {
+        const auto start = it->fixedStartUs;
+        const auto end = effectiveEnd(*it);
+        for (const auto &time : {start, end}) {
             if (!time)
                 continue;
             if (nextMinimum && *time > *nextMinimum)
                 flagOverlap(*it);
         }
-        for (const auto &time : {it->fixedStartUs, it->fixedEndUs}) {
+        for (const auto &time : {start, end}) {
             if (time && (!nextMinimum || *time < *nextMinimum))
                 nextMinimum = time;
         }
@@ -85,6 +113,7 @@ Derived deriveTimeline(const QList<Song> &songs, const QList<Picture> &pictures,
         return result;
     boundaries.append({pictures.size(), result.durationUs, {}, {}});
 
+    QList<std::pair<Time, Time>> clipIntervals;
     for (qsizetype index = 1; index < boundaries.size(); ++index) {
         const auto &opening = boundaries.at(index - 1);
         const auto &closing = boundaries.at(index);
@@ -98,16 +127,61 @@ Derived deriveTimeline(const QList<Song> &songs, const QList<Picture> &pictures,
 
         Zone zone{start, end, {}, opening.opener, opening.name};
         if (count > 0) {
-            const Time quotient = (end - start) / count;
-            const Time remainder = (end - start) % count;
-            Time position = start;
+            Time totalClipDuration = 0;
+            qsizetype pictureCount = 0;
             for (qsizetype offset = 0; offset < count; ++offset) {
-                const Time next = position + quotient + (offset < remainder ? 1 : 0);
-                zone.pictures.append({pictures.at(first + offset).id, position, next});
+                const Picture &item = pictures.at(first + offset);
+                if (item.isVideo())
+                    totalClipDuration += item.durationUs;
+                else
+                    ++pictureCount;
+            }
+            const Time zoneDuration = end - start;
+            if (totalClipDuration > zoneDuration) {
+                for (qsizetype offset = 0; offset < count; ++offset) {
+                    const Picture &item = pictures.at(first + offset);
+                    if (item.isVideo())
+                        flagOverlap(item);
+                }
+                continue;
+            }
+            const Time remainingTime = zoneDuration - totalClipDuration;
+            const Time quotient = pictureCount > 0 ? remainingTime / pictureCount : 0;
+            const Time remainder = pictureCount > 0 ? remainingTime % pictureCount : 0;
+            Time position = start;
+            qsizetype pictureIndex = 0;
+            for (qsizetype offset = 0; offset < count; ++offset) {
+                const Picture &item = pictures.at(first + offset);
+                Time next = position;
+                if (item.isVideo()) {
+                    next = position + item.durationUs;
+                    clipIntervals.append({position, next});
+                } else {
+                    next = position + quotient + (pictureIndex < remainder ? 1 : 0);
+                    ++pictureIndex;
+                }
+                zone.pictures.append({item.id, position, next});
                 position = next;
             }
         }
         result.zones.append(std::move(zone));
+    }
+    if (!result.conflicts.isEmpty()) {
+        result.zones.clear();
+        return result;
+    }
+
+    if (!clipIntervals.isEmpty() && !rawSongSeams.isEmpty()) {
+        result.songSeams.clear();
+        result.songSeams.reserve(rawSongSeams.size());
+        for (Time rawSeam : rawSongSeams) {
+            Time shifted = rawSeam;
+            for (const auto &[clipStart, clipEnd] : clipIntervals) {
+                if (clipStart < shifted)
+                    shifted += (clipEnd - clipStart);
+            }
+            result.songSeams.append(shifted);
+        }
     }
     return result;
 }
@@ -177,6 +251,58 @@ void moveGroupToSlot(QList<Picture> &pictures, const QList<qsizetype> &indices, 
         result.append(remaining.at(i));
     pictures = std::move(result);
 }
+void shiftFixedTime(Picture &picture, Time deltaUs) {
+    if (deltaUs == 0)
+        return;
+    if (picture.fixedStartUs) {
+        Time shifted = 0;
+        if (!qAddOverflow(*picture.fixedStartUs, deltaUs, &shifted))
+            picture.fixedStartUs = shifted;
+    }
+    if (picture.fixedEndUs && !picture.isVideo()) {
+        Time shifted = 0;
+        if (!qAddOverflow(*picture.fixedEndUs, deltaUs, &shifted))
+            picture.fixedEndUs = shifted;
+    }
+}
+
+void shiftCrossedFixedTimes(const QList<Picture> &before, QList<Picture> &after,
+                            const QStringList &pinnedIds = {}) {
+    QHash<QString, qsizetype> oldPos;
+    oldPos.reserve(before.size());
+    for (qsizetype i = 0; i < before.size(); ++i)
+        oldPos.insert(before.at(i).id, i);
+
+    QHash<QString, qsizetype> newPos;
+    newPos.reserve(after.size());
+    for (qsizetype i = 0; i < after.size(); ++i)
+        newPos.insert(after.at(i).id, i);
+
+    for (Picture &item : after) {
+        if ((!item.fixedStartUs && !item.fixedEndUs) || pinnedIds.contains(item.id))
+            continue;
+        const qsizetype itemOld = oldPos.value(item.id, -1);
+        const qsizetype itemNew = newPos.value(item.id, -1);
+        if (itemOld < 0 || itemNew < 0)
+            continue;
+        Time delta = 0;
+        for (const Picture &other : after) {
+            if (!other.isVideo() || other.id == item.id || other.durationUs <= 0)
+                continue;
+            const qsizetype clipOld = oldPos.value(other.id, -1);
+            const qsizetype clipNew = newPos.value(other.id, -1);
+            if (clipOld < 0 || clipNew < 0)
+                continue;
+            const bool wasBefore = clipOld < itemOld;
+            const bool isBefore = clipNew < itemNew;
+            if (!wasBefore && isBefore)
+                delta += other.durationUs;
+            else if (wasBefore && !isBefore)
+                delta -= other.durationUs;
+        }
+        shiftFixedTime(item, delta);
+    }
+}
 } // namespace
 
 QList<Picture> previewMove(const QList<Picture> &base, const QString &pictureId, qsizetype slot) {
@@ -192,6 +318,7 @@ QList<Picture> previewMove(const QList<Picture> &base, const QStringList &pictur
 
     auto candidate = base;
     moveGroupToSlot(candidate, indices, slot);
+    shiftCrossedFixedTimes(base, candidate);
     return candidate;
 }
 
@@ -212,10 +339,11 @@ QList<Picture> previewBulkMoveToTime(const QList<Picture> &base, const QStringLi
 
     auto candidate = base;
     Picture &leading = candidate[indices.first()];
+    const QString leadingId = leading.id;
     if (!leading.fixedStartUs && !leading.fixedEndUs) {
         leading.fixedStartUs = fixedStartUs;
     } else if (leading.fixedStartUs) {
-        if (leading.fixedEndUs) {
+        if (leading.fixedEndUs && !leading.isVideo()) {
             Time delta = 0;
             Time end = 0;
             if (qSubOverflow(fixedStartUs, *leading.fixedStartUs, &delta)
@@ -226,6 +354,7 @@ QList<Picture> previewBulkMoveToTime(const QList<Picture> &base, const QStringLi
         leading.fixedStartUs = fixedStartUs;
     }
     moveGroupToSlot(candidate, indices, slot);
+    shiftCrossedFixedTimes(base, candidate, {leadingId});
     return candidate;
 }
 
@@ -283,11 +412,13 @@ QList<Picture> previewFixedStartTransfer(const QList<Picture> &base, const QStri
         return base;
 
     auto candidate = base;
+    const QString leadingId = candidate.at(leading).id;
     candidate[leading].fixedStartUs = *candidate.at(targetSlot).fixedStartUs;
     candidate[leading].startZoneName = candidate.at(targetSlot).startZoneName;
     candidate[targetSlot].fixedStartUs.reset();
     candidate[targetSlot].startZoneName.clear();
     moveGroupToSlot(candidate, indices, targetSlot);
+    shiftCrossedFixedTimes(base, candidate, {leadingId});
     return candidate;
 }
 
@@ -298,6 +429,8 @@ QList<Picture> editFixedTime(const QList<Picture> &base, qsizetype index, Bounda
         picture.fixedStartUs = time;
         return candidate;
     }
+    if (picture.isVideo())
+        return base;
     const auto oldEnd = picture.fixedEndUs;
     picture.fixedEndUs = time;
     if (picture.fixedStartUs || oldEnd == time)
@@ -332,7 +465,10 @@ QList<Picture> previewFixedStartMove(const QList<Picture> &base, const QString &
     std::optional<Time> duration;
     Time proposedEnd = 0;
     bool hasEnd = false;
-    if (found->fixedEndUs) {
+    if (found->isVideo()) {
+        duration = found->durationUs;
+        hasEnd = !qAddOverflow(time, found->durationUs, &proposedEnd);
+    } else if (found->fixedEndUs) {
         Time span = 0;
         if (qSubOverflow(*found->fixedEndUs, *found->fixedStartUs, &span))
             return base;
@@ -390,6 +526,39 @@ QList<Picture> previewFixedStartMove(const QList<Picture> &base, const QString &
     const qsizetype target = slot > index ? slot - 1 : slot;
     if (index != target)
         candidate.move(index, target);
+    shiftCrossedFixedTimes(base, candidate, {pictureId});
+    return candidate;
+}
+
+QList<Picture> insertPictureWithShift(const QList<Picture> &base, qsizetype index, Picture picture) {
+    const qsizetype clamped = std::clamp<qsizetype>(index, 0, base.size());
+    auto candidate = base;
+    const Time delta = picture.isVideo() ? picture.durationUs : 0;
+    candidate.insert(clamped, std::move(picture));
+    if (delta > 0) {
+        for (qsizetype i = clamped + 1; i < candidate.size(); ++i)
+            shiftFixedTime(candidate[i], delta);
+    }
+    return candidate;
+}
+
+QList<Picture> removePicturesWithShift(const QList<Picture> &base, const QStringList &pictureIds) {
+    if (pictureIds.isEmpty())
+        return base;
+    QList<Picture> candidate;
+    candidate.reserve(base.size());
+    Time removedVideoDuration = 0;
+    for (const Picture &picture : base) {
+        if (pictureIds.contains(picture.id)) {
+            if (picture.isVideo() && picture.durationUs > 0)
+                removedVideoDuration += picture.durationUs;
+        } else {
+            Picture kept = picture;
+            if (removedVideoDuration > 0)
+                shiftFixedTime(kept, -removedVideoDuration);
+            candidate.append(std::move(kept));
+        }
+    }
     return candidate;
 }
 
@@ -415,6 +584,96 @@ std::optional<SongPosition> songAt(const QList<Song> &songs, Time positionUs) {
         positionUs -= duration;
     }
     return std::nullopt;
+}
+
+QList<SoundtrackSegment> deriveSoundtrackSegments(const Derived &timeline, const QList<Picture> &pictures,
+                                                  Time soundtrackDurationUs) {
+    QList<SoundtrackSegment> segments;
+    if (soundtrackDurationUs <= 0 || timeline.durationUs <= 0)
+        return segments;
+
+    QHash<QString, bool> isVideoById;
+    isVideoById.reserve(pictures.size());
+    for (const Picture &picture : pictures)
+        isVideoById.insert(picture.id, picture.isVideo());
+
+    QList<std::pair<Time, Time>> clipRanges;
+    for (const Zone &zone : timeline.zones) {
+        for (const Interval &interval : zone.pictures) {
+            if (!isVideoById.value(interval.pictureId, false) || interval.endUs <= interval.startUs)
+                continue;
+            if (!clipRanges.isEmpty() && interval.startUs <= clipRanges.last().second)
+                clipRanges.last().second = std::max(clipRanges.last().second, interval.endUs);
+            else
+                clipRanges.append({interval.startUs, interval.endUs});
+        }
+    }
+
+    Time presCursor = 0;
+    Time audioCursor = 0;
+    for (const auto &[clipStart, clipEnd] : clipRanges) {
+        if (clipStart > presCursor && audioCursor < soundtrackDurationUs) {
+            const Time len = std::min(clipStart - presCursor, soundtrackDurationUs - audioCursor);
+            if (len > 0) {
+                SoundtrackSegment seg;
+                seg.presStartUs = presCursor;
+                seg.presEndUs = presCursor + len;
+                seg.soundtrackStartUs = audioCursor;
+                seg.soundtrackEndUs = audioCursor + len;
+                seg.fadeInUs = audioCursor > 0 ? videoFadeUs : 0;
+                seg.fadeOutUs = videoFadeUs;
+                if (seg.fadeInUs > 0 && seg.fadeOutUs > 0 && seg.fadeInUs + seg.fadeOutUs > len) {
+                    seg.fadeInUs = len / 2;
+                    seg.fadeOutUs = len - seg.fadeInUs;
+                } else {
+                    seg.fadeInUs = std::min(seg.fadeInUs, len);
+                    seg.fadeOutUs = std::min(seg.fadeOutUs, len);
+                }
+                segments.append(seg);
+                audioCursor += len;
+            }
+        }
+        presCursor = std::max(presCursor, clipEnd);
+    }
+
+    if (presCursor < timeline.durationUs && audioCursor < soundtrackDurationUs) {
+        const Time len = std::min(timeline.durationUs - presCursor, soundtrackDurationUs - audioCursor);
+        if (len > 0) {
+            SoundtrackSegment seg;
+            seg.presStartUs = presCursor;
+            seg.presEndUs = presCursor + len;
+            seg.soundtrackStartUs = audioCursor;
+            seg.soundtrackEndUs = audioCursor + len;
+            seg.fadeInUs = audioCursor > 0 ? std::min(videoFadeUs, len) : 0;
+            seg.fadeOutUs = 0;
+            segments.append(seg);
+        }
+    }
+
+    return segments;
+}
+
+SoundtrackState soundtrackStateAt(const QList<SoundtrackSegment> &segments, Time presPositionUs) {
+    if (segments.isEmpty())
+        return {false, 0, 0.0};
+
+    Time lastSoundtrackPos = 0;
+    for (const SoundtrackSegment &seg : segments) {
+        if (presPositionUs < seg.presStartUs)
+            return {false, lastSoundtrackPos, 0.0};
+        if (presPositionUs < seg.presEndUs) {
+            const Time offset = presPositionUs - seg.presStartUs;
+            const Time remaining = seg.presEndUs - presPositionUs;
+            double gain = 1.0;
+            if (seg.fadeInUs > 0 && offset < seg.fadeInUs)
+                gain = std::min(gain, double(offset) / double(seg.fadeInUs));
+            if (seg.fadeOutUs > 0 && remaining < seg.fadeOutUs)
+                gain = std::min(gain, double(remaining) / double(seg.fadeOutUs));
+            return {true, seg.soundtrackStartUs + offset, std::clamp(gain, 0.0, 1.0)};
+        }
+        lastSoundtrackPos = seg.soundtrackEndUs;
+    }
+    return {false, lastSoundtrackPos, 0.0};
 }
 
 }

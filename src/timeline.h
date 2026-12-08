@@ -20,6 +20,8 @@ struct Song {
     }
 };
 
+enum class MediaKind { Picture, VideoClip };
+
 struct Picture {
     QString id;
     QString path;
@@ -28,21 +30,32 @@ struct Picture {
     std::optional<Time> fixedEndUs;
     QString startZoneName;
     QString endZoneName;
+    MediaKind kind = MediaKind::Picture;
+    Time durationUs = 0;
+    QString thumbnailPath;
 
     Picture() = default;
     Picture(QString id, QString path, QString name,
             std::optional<Time> fixedStartUs = std::nullopt,
             std::optional<Time> fixedEndUs = std::nullopt,
             QString startZoneName = {},
-            QString endZoneName = {})
+            QString endZoneName = {},
+            MediaKind kind = MediaKind::Picture,
+            Time durationUs = 0,
+            QString thumbnailPath = {})
         : id(std::move(id)), path(std::move(path)), name(std::move(name)),
           fixedStartUs(fixedStartUs), fixedEndUs(fixedEndUs),
-          startZoneName(std::move(startZoneName)), endZoneName(std::move(endZoneName)) {}
+          startZoneName(std::move(startZoneName)), endZoneName(std::move(endZoneName)),
+          kind(kind), durationUs(durationUs), thumbnailPath(std::move(thumbnailPath)) {}
+
+    bool isVideo() const { return kind == MediaKind::VideoClip; }
 
     bool operator==(const Picture &other) const {
         return id == other.id && path == other.path && name == other.name
             && fixedStartUs == other.fixedStartUs && fixedEndUs == other.fixedEndUs
-            && startZoneName == other.startZoneName && endZoneName == other.endZoneName;
+            && startZoneName == other.startZoneName && endZoneName == other.endZoneName
+            && kind == other.kind && durationUs == other.durationUs
+            && thumbnailPath == other.thumbnailPath;
     }
 };
 
@@ -102,6 +115,8 @@ QList<Picture> previewFixedStartTransfer(const QList<Picture> &base, const QStri
 QList<Picture> editFixedTime(const QList<Picture> &base, qsizetype index, Boundary boundary, Time time);
 QList<Picture> previewFixedStartMove(const QList<Picture> &base, const QString &pictureId, qsizetype slot,
                                     Time time, const QList<Time> &seams, Time snapTolerance);
+QList<Picture> insertPictureWithShift(const QList<Picture> &base, qsizetype index, Picture picture);
+QList<Picture> removePicturesWithShift(const QList<Picture> &base, const QStringList &pictureIds);
 
 // Visual intervals are half-open. An empty or invalid Zone has no Picture.
 const Interval *pictureAt(const Derived &timeline, Time positionUs);
@@ -111,4 +126,31 @@ struct SongPosition {
     Time offsetUs;
 };
 std::optional<SongPosition> songAt(const QList<Song> &songs, Time positionUs);
+
+constexpr Time videoFadeUs = 1'000'000;
+
+struct SoundtrackSegment {
+    Time presStartUs = 0;
+    Time presEndUs = 0;
+    Time soundtrackStartUs = 0;
+    Time soundtrackEndUs = 0;
+    Time fadeInUs = 0;
+    Time fadeOutUs = 0;
+
+    bool operator==(const SoundtrackSegment &other) const {
+        return presStartUs == other.presStartUs && presEndUs == other.presEndUs
+            && soundtrackStartUs == other.soundtrackStartUs && soundtrackEndUs == other.soundtrackEndUs
+            && fadeInUs == other.fadeInUs && fadeOutUs == other.fadeOutUs;
+    }
+};
+
+struct SoundtrackState {
+    bool playing = false;
+    Time soundtrackPositionUs = 0;
+    double gain = 0.0;
+};
+
+QList<SoundtrackSegment> deriveSoundtrackSegments(const Derived &timeline, const QList<Picture> &pictures,
+                                                  Time soundtrackDurationUs);
+SoundtrackState soundtrackStateAt(const QList<SoundtrackSegment> &segments, Time presPositionUs);
 }

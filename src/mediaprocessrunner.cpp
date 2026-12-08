@@ -84,3 +84,61 @@ void FfmpegMediaProcessRunner::probeAudio(const QString &path, QObject *context,
     process->start(executable, {"-v", "error", "-protocol_whitelist", "file", "-select_streams", "a:0",
                                "-show_entries", "stream=duration:format=duration", "-of", "json", path});
 }
+
+void FfmpegMediaProcessRunner::probeVideo(const QString &path, const QString &thumbnailPath,
+                                          QObject *context, ProbeCompletion completion) {
+    const QString ffprobe = executablePath("ffprobe");
+    if (ffprobe.isEmpty()) {
+        QMetaObject::invokeMethod(context, [completion] {
+            completion({0, tr("Could not find ffprobe. Install FFmpeg to import video clips.")});
+        }, Qt::QueuedConnection);
+        return;
+    }
+
+    auto *process = new QProcess(&m_processes);
+    QObject::connect(context, &QObject::destroyed, process, &QProcess::kill);
+    QObject::connect(process, &QProcess::errorOccurred, process, [process](QProcess::ProcessError error) {
+        if (error == QProcess::FailedToStart)
+            process->deleteLater();
+    });
+    QObject::connect(process, &QProcess::errorOccurred, context, [completion](QProcess::ProcessError error) {
+        if (error == QProcess::FailedToStart)
+            completion({0, tr("Could not start ffprobe.")});
+    });
+    QObject::connect(process, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), process, &QObject::deleteLater);
+    QObject::connect(process, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), context,
+                     [this, process, path, thumbnailPath, context, completion](int code, QProcess::ExitStatus status) {
+        const qint64 duration = code == 0 && status == QProcess::NormalExit
+                                ? audioDuration(process->readAllStandardOutput()) : 0;
+        if (duration <= 0) {
+            completion({0, tr("Could not read the video duration of %1.").arg(QFileInfo(path).fileName())});
+            return;
+        }
+        const QString ffmpeg = executablePath("ffmpeg");
+        if (thumbnailPath.isEmpty() || ffmpeg.isEmpty()) {
+            completion({duration, {}});
+            return;
+        }
+        auto *thumb = new QProcess(&m_processes);
+        QObject::connect(context, &QObject::destroyed, thumb, &QProcess::kill);
+        QObject::connect(thumb, &QProcess::errorOccurred, thumb, [thumb](QProcess::ProcessError error) {
+            if (error == QProcess::FailedToStart)
+                thumb->deleteLater();
+        });
+        QObject::connect(thumb, &QProcess::errorOccurred, context, [completion, duration](QProcess::ProcessError error) {
+            if (error == QProcess::FailedToStart)
+                completion({duration, {}});
+        });
+        QObject::connect(thumb, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), thumb, &QObject::deleteLater);
+        QObject::connect(thumb, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), context,
+                         [completion, duration](int, QProcess::ExitStatus) {
+            completion({duration, {}});
+        });
+        thumb->setStandardErrorFile(QProcess::nullDevice());
+        thumb->start(ffmpeg, {"-v", "error", "-nostdin", "-y", "-protocol_whitelist", "file",
+                              "-i", path, "-frames:v", "1", "-vf", "scale='min(512,iw)':-2", thumbnailPath});
+    });
+    process->setStandardErrorFile(QProcess::nullDevice());
+    process->start(ffprobe, {"-v", "error", "-protocol_whitelist", "file", "-select_streams", "v:0",
+                             "-show_entries", "stream=duration:format=duration", "-of", "json", path});
+}

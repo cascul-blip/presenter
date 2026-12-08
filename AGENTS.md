@@ -18,3 +18,11 @@ This repo uses a single-context layout. See `docs/agents/domain.md` before explo
 - Run `./bin/test --case <TestFunction>` to run a single test case quickly.
 - Run `./bin/lint` for `qmllint` on `src/*.qml`.
 - Every `qsTr()`/`tr()` literal in `src/` must appear in `src/i18n/en.json` in alphabetical order (checked by `englishCatalogListsEveryString`).
+
+### Enforced rules
+
+| Rule | Enforced by |
+| --- | --- |
+| Every `qsTr()`/`tr()` literal in `src/` appears in `src/i18n/en.json` in alphabetical order | `BackendTests::englishCatalogListsEveryString` (`./bin/test`) |
+| `src/*.qml` has zero `qmllint` warnings (no id shadowing, invalid bindings) | `./bin/lint` |
+| `Backend::previewPictureChanged()` only emits when the active preview item changes, not on every position tick | `BackendTests::previewPictureChangedOnlyOnItemTransition` (`./bin/test`) |

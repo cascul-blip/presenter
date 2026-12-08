@@ -34,8 +34,18 @@ public:
         probes.append(std::move(completion));
     }
 
+    void probeVideo(const QString &, const QString &thumbnailPath, QObject *, ProbeCompletion completion) override {
+        videoThumbnailPaths.append(thumbnailPath);
+        videoProbes.append(std::move(completion));
+    }
+
     void completeProbe(qint64 durationUs) {
         auto complete = probes.takeFirst();
+        complete({durationUs, {}});
+    }
+
+    void completeVideoProbe(qint64 durationUs) {
+        auto complete = videoProbes.takeFirst();
         complete({durationUs, {}});
     }
 
@@ -52,6 +62,8 @@ public:
     }
 
     QList<ProbeCompletion> probes;
+    QList<ProbeCompletion> videoProbes;
+    QStringList videoThumbnailPaths;
     ExportRequest exportRequest;
     ExportProgress exportProgress;
     ExportCompletion exportCompletion;

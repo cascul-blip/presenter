@@ -1,3 +1,4 @@
+import QtMultimedia
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -29,11 +30,96 @@ Item {
         Image {
             objectName: "previewPicture"
             anchors.fill: parent
+            visible: !backend.previewIsVideo
             source: backend.previewPictureUrl
             sourceSize.width: Math.ceil(width * Screen.devicePixelRatio)
             sourceSize.height: Math.ceil(height * Screen.devicePixelRatio)
             fillMode: Image.PreserveAspectFit
             autoTransform: true
+        }
+
+        Loader {
+            objectName: "previewVideoLoader"
+            anchors.fill: parent
+            active: backend.previewIsVideo
+            visible: active
+            sourceComponent: Item {
+                anchors.fill: parent
+
+                VideoOutput {
+                    id: videoSurface
+                    objectName: "previewVideoOutput"
+                    anchors.fill: parent
+                    fillMode: VideoOutput.PreserveAspectFit
+                }
+
+                AudioOutput {
+                    id: videoAudio
+                }
+
+                MediaPlayer {
+                    id: videoPlayer
+                    source: backend.previewVideoUrl
+                    videoOutput: videoSurface
+                    audioOutput: videoAudio
+
+                    property bool initialSeekDone: false
+                    property real lastTargetMs: -1
+
+                    function syncPosition(force: bool): void {
+                        if (!seekable)
+                            return
+                        const target = backend.previewVideoOffsetMs
+                        const jumped = lastTargetMs >= 0 && Math.abs(target - lastTargetMs) > 500
+                        lastTargetMs = target
+                        if (!backend.previewPlaying || force || !initialSeekDone || jumped) {
+                            initialSeekDone = true
+                            if (Math.abs(position - target) > 50)
+                                position = target
+                        }
+                    }
+
+                    function syncPlayback(forceSeek: bool): void {
+                        syncPosition(forceSeek)
+                        if (backend.previewPlaying) {
+                            if (playbackState !== MediaPlayer.PlayingState)
+                                play()
+                        } else if (mediaStatus !== MediaPlayer.NoMedia
+                                   && mediaStatus !== MediaPlayer.LoadingMedia
+                                   && playbackState !== MediaPlayer.PausedState) {
+                            pause()
+                        }
+                    }
+
+                    Component.onCompleted: syncPlayback(true)
+                    onSourceChanged: {
+                        initialSeekDone = false
+                        lastTargetMs = -1
+                        syncPlayback(true)
+                    }
+                    onSeekableChanged: syncPlayback(false)
+                    onMediaStatusChanged: {
+                        if (mediaStatus === MediaPlayer.LoadedMedia
+                            || mediaStatus === MediaPlayer.BufferedMedia
+                            || mediaStatus === MediaPlayer.BufferingMedia) {
+                            syncPlayback(false)
+                        }
+                    }
+                    onErrorOccurred: (error, errorString) => {
+                        console.warn("Preview video error:", error, errorString)
+                    }
+                }
+
+                Connections {
+                    target: backend
+                    function onPreviewPlayingChanged(): void {
+                        videoPlayer.syncPlayback(true)
+                    }
+                    function onPreviewPositionChanged(): void {
+                        videoPlayer.syncPosition(false)
+                    }
+                }
+            }
         }
     }
 

@@ -123,6 +123,17 @@ Item {
                                 elide: Text.ElideRight
                             }
                             Label {
+                                objectName: "inspectedVideoDuration"
+                                Layout.fillWidth: true
+                                visible: inspector.picture !== null && Boolean(inspector.picture.isVideo)
+                                text: inspector.picture && inspector.picture.isVideo
+                                    ? qsTr("Duration: %1").arg(inspector.formatTime(inspector.picture.durationUs)) : ""
+                                color: inspector.secondaryText
+                                font.family: "monospace"
+                                font.pixelSize: 11
+                                elide: Text.ElideRight
+                            }
+                            Label {
                                 Layout.fillWidth: true
                                 visible: inspector.timing !== null && inspector.timing.timed
                                 text: inspector.timing && inspector.timing.timed
@@ -165,6 +176,7 @@ Item {
                 }
                 FixedTimeControl {
                     Layout.fillWidth: true
+                    visible: inspector.picture !== null && !inspector.picture.isVideo
                     start: false
                     pictureId: inspector.picture ? inspector.picture.id : ""
                     timing: inspector.timing

@@ -92,26 +92,49 @@ QString ProjectStore::open(const QString &path, Project &project) {
         const QJsonValue end = picture.value("fixedEndUs");
         const QJsonValue startZoneNameValue = picture.value("startZoneName");
         const QJsonValue endZoneNameValue = picture.value("endZoneName");
+        const QJsonValue kindValue = picture.value("kind");
+        const QJsonValue durationValue = picture.value("durationUs");
+        const QJsonValue thumbnailValue = picture.value("thumbnailPath");
+
+        Timeline::MediaKind kind = Timeline::MediaKind::Picture;
+        if (!kindValue.isUndefined()) {
+            if (kindValue.toString() == "video")
+                kind = Timeline::MediaKind::VideoClip;
+            else if (kindValue.toString() != "picture")
+                return tr("The Project manifest in %1 is invalid or uses an unsupported version.").arg(folder);
+        }
+        const bool isVideo = kind == Timeline::MediaKind::VideoClip;
+        const qint64 durationUs = isVideo ? durationValue.toInteger(0) : 0;
+        const QString thumbnailPath = thumbnailValue.isUndefined()
+            ? QString()
+            : normalizeMediaPath(thumbnailValue.toString());
+
         // A pair of distinct fallbacks distinguishes invalid values from any integer.
         if (id.isEmpty() || pictureIds.contains(id) || relativePath.isEmpty() || name.isEmpty()
             || (!start.isUndefined() && start.toInteger(0) != start.toInteger(1))
             || (!end.isUndefined() && end.toInteger(0) != end.toInteger(1))
             || (!startZoneNameValue.isUndefined() && !startZoneNameValue.isString())
-            || (!endZoneNameValue.isUndefined() && !endZoneNameValue.isString()))
+            || (!endZoneNameValue.isUndefined() && !endZoneNameValue.isString())
+            || (isVideo && (durationUs <= 0 || durationValue.toInteger(0) != durationValue.toInteger(1)
+                            || durationUs > std::numeric_limits<qint64>::max() - totalDuration))
+            || (!thumbnailValue.isUndefined() && thumbnailPath.isEmpty()))
             return tr("The Project manifest in %1 is invalid or uses an unsupported version.").arg(folder);
+
+        if (isVideo)
+            totalDuration += durationUs;
 
         const QString startZoneName = !start.isUndefined() && !startZoneNameValue.isUndefined()
             ? Timeline::normalizeZoneName(startZoneNameValue.toString())
             : QString();
-        const QString endZoneName = !end.isUndefined() && !endZoneNameValue.isUndefined()
+        const QString endZoneName = !isVideo && !end.isUndefined() && !endZoneNameValue.isUndefined()
             ? Timeline::normalizeZoneName(endZoneNameValue.toString())
             : QString();
 
         pictureIds.insert(id);
         pictures.append({id, relativePath, name,
                          start.isUndefined() ? std::nullopt : std::optional(start.toInteger()),
-                         end.isUndefined() ? std::nullopt : std::optional(end.toInteger()),
-                         startZoneName, endZoneName});
+                         isVideo || end.isUndefined() ? std::nullopt : std::optional(end.toInteger()),
+                         startZoneName, endZoneName, kind, durationUs, thumbnailPath});
     }
 
     project = {folder, std::move(data), std::move(soundtrack), std::move(pictures), initialZoneName};
@@ -128,13 +151,19 @@ QString ProjectStore::save(const Project &project) {
     QJsonArray pictures;
     for (const Picture &picture : project.pictures) {
         QJsonObject entry{{"id", picture.id}, {"path", picture.path}, {"name", picture.name}};
+        if (picture.isVideo()) {
+            entry.insert("kind", "video");
+            entry.insert("durationUs", picture.durationUs);
+            if (!picture.thumbnailPath.isEmpty())
+                entry.insert("thumbnailPath", picture.thumbnailPath);
+        }
         if (picture.fixedStartUs) {
             entry.insert("fixedStartUs", *picture.fixedStartUs);
             const QString normalizedStart = Timeline::normalizeZoneName(picture.startZoneName);
             if (!normalizedStart.isEmpty())
                 entry.insert("startZoneName", normalizedStart);
         }
-        if (picture.fixedEndUs) {
+        if (!picture.isVideo() && picture.fixedEndUs) {
             entry.insert("fixedEndUs", *picture.fixedEndUs);
             const QString normalizedEnd = Timeline::normalizeZoneName(picture.endZoneName);
             if (!normalizedEnd.isEmpty())

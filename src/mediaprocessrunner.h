@@ -35,6 +35,9 @@ public:
     virtual ~MediaProcessRunner() = default;
     // Probe a local audio file asynchronously. Destroying context cancels the probe.
     virtual void probeAudio(const QString &path, QObject *context, ProbeCompletion completion) = 0;
+    // Probe a local video file asynchronously and optionally extract a thumbnail frame.
+    virtual void probeVideo(const QString &path, const QString &thumbnailPath, QObject *context,
+                            ProbeCompletion completion) = 0;
     // Report to context's thread. Destroying context cancels the export. Cancel returns true
     // if accepted and completion follows once the worker has cleaned up.
     virtual CancelExport renderVideo(ExportRequest request, QObject *context, ExportProgress progress,
@@ -47,6 +50,8 @@ class FfmpegMediaProcessRunner : public MediaProcessRunner {
 public:
     ~FfmpegMediaProcessRunner() override;
     void probeAudio(const QString &path, QObject *context, ProbeCompletion completion) override;
+    void probeVideo(const QString &path, const QString &thumbnailPath, QObject *context,
+                    ProbeCompletion completion) override;
 
     CancelExport renderVideo(ExportRequest request, QObject *context, ExportProgress progress,
                              ExportCompletion completion) override;
