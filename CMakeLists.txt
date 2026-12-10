@@ -33,10 +33,11 @@ add_library(presenter_core STATIC
 target_include_directories(presenter_core PUBLIC src)
 target_link_libraries(presenter_core PUBLIC
   Qt6::Core Qt6::Gui Qt6::Network Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::Multimedia ${picker_libraries})
+option(PRESENTER_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" ON)
 if(MSVC)
-  target_compile_options(presenter_core PUBLIC /W4 /utf-8)
+  target_compile_options(presenter_core PUBLIC /W4 /utf-8 $<$<BOOL:${PRESENTER_WARNINGS_AS_ERRORS}>:/WX>)
 else()
-  target_compile_options(presenter_core PUBLIC -Wall -Wextra)
+  target_compile_options(presenter_core PUBLIC -Wall -Wextra $<$<BOOL:${PRESENTER_WARNINGS_AS_ERRORS}>:-Werror>)
 endif()
 
 add_executable(presenter WIN32 src/main.cpp src/resources.qrc)

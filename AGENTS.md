@@ -25,4 +25,5 @@ This repo uses a single-context layout. See `docs/agents/domain.md` before explo
 | --- | --- |
 | Every `qsTr()`/`tr()` literal in `src/` appears in `src/i18n/en.json` in alphabetical order | `BackendTests::englishCatalogListsEveryString` (`./bin/test`) |
 | `src/*.qml` has zero `qmllint` warnings (no id shadowing, invalid bindings) | `./bin/lint` |
+| C++ code in `src/` and `tests/` compiles with zero compiler warnings | `-Werror` / `/WX` in `CMakeLists.txt` (`./bin/test`) |
 | `Backend::previewPictureChanged()` only emits when the active preview item changes, not on every position tick | `BackendTests::previewPictureChangedOnlyOnItemTransition` (`./bin/test`) |

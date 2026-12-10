@@ -141,6 +141,10 @@ private:
         if (!soundtrackFile.open(QIODevice::ReadOnly))
             return tr("The Soundtrack contains no readable audio samples.");
         const QByteArray soundtrackPcm = soundtrackFile.readAll();
+        const char *const soundtrackData = soundtrackPcm.constData();
+        const qint64 soundtrackSize = soundtrackPcm.size();
+        char *const finalAudioData = finalAudio.data();
+        const qint64 finalAudioSize = finalAudio.size();
 
         const auto segments = Timeline::deriveSoundtrackSegments(
             m_request.timeline, m_request.project.pictures, soundtrackDurationUs);
@@ -153,7 +157,9 @@ private:
             for (qint64 f = 0; f < segFrames; ++f) {
                 const qint64 srcOff = (srcStart + f) * bytesPerFrame;
                 const qint64 dstOff = (dstStart + f) * bytesPerFrame;
-                if (srcOff + bytesPerFrame > soundtrackPcm.size() || dstOff + bytesPerFrame > finalAudio.size())
+                if (srcOff < 0 || dstOff < 0
+                    || srcOff + bytesPerFrame > soundtrackSize
+                    || dstOff + bytesPerFrame > finalAudioSize)
                     break;
                 double gain = 1.0;
                 if (fadeInFrames > 0 && f < fadeInFrames)
@@ -161,12 +167,12 @@ private:
                 if (fadeOutFrames > 0 && (segFrames - 1 - f) < fadeOutFrames)
                     gain = std::min(gain, double(segFrames - 1 - f) / double(fadeOutFrames));
                 qint16 left = 0, right = 0;
-                std::memcpy(&left, soundtrackPcm.constData() + srcOff, 2);
-                std::memcpy(&right, soundtrackPcm.constData() + srcOff + 2, 2);
+                std::memcpy(&left, soundtrackData + srcOff, 2);
+                std::memcpy(&right, soundtrackData + srcOff + 2, 2);
                 left = static_cast<qint16>(std::clamp(qRound(left * gain), -32768, 32767));
                 right = static_cast<qint16>(std::clamp(qRound(right * gain), -32768, 32767));
-                std::memcpy(finalAudio.data() + dstOff, &left, 2);
-                std::memcpy(finalAudio.data() + dstOff + 2, &right, 2);
+                std::memcpy(finalAudioData + dstOff, &left, 2);
+                std::memcpy(finalAudioData + dstOff + 2, &right, 2);
             }
         }
 
